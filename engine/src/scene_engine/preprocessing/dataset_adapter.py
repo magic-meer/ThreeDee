@@ -57,7 +57,7 @@ def _resolve_frame_path(root: Path, file_path: object) -> Path:
         raise ValueError("frame file_path must not contain null bytes")
     normalized = raw_path.replace("\\", "/")
     parts = [part for part in normalized.split("/") if part]
-    if ".." in parts or normalized.startswith("/") or normalized.startswith("\\"):
+    if ".." in parts or normalized.startswith("/") or "\\" in raw_path:
         raise ValueError(f"Unsafe frame file_path: {file_path!r}")
     if Path(raw_path).is_absolute() or (len(normalized) >= 2 and normalized[1] == ":"):
         raise ValueError(f"Frame file_path must be relative: {file_path!r}")
@@ -136,7 +136,10 @@ def _pose(frame: dict[str, Any]) -> list[list[float]]:
         for value in row:
             if isinstance(value, bool):
                 raise ValueError("transform_matrix values must be finite numbers")
-            number = float(value)
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("transform_matrix values must be finite numbers") from exc
             if not math.isfinite(number):
                 raise ValueError("transform_matrix values must be finite numbers")
             converted_row.append(number)
@@ -144,16 +147,14 @@ def _pose(frame: dict[str, Any]) -> list[list[float]]:
     return converted
 
 
-def _add_frames(
+def _add_frame_list(
     root: Path,
-    meta_path: Path,
+    frames: list[dict[str, Any]],
     split: str,
     entries: list[ImageEntry],
     train_split: list[str],
     eval_split: list[str],
 ) -> list[dict[str, Any]]:
-    meta = _read_json_object(meta_path)
-    frames = _frames(meta, meta_path)
     for frame in frames:
         _pose(frame)
         image_path = _resolve_frame_path(root, frame.get("file_path"))
@@ -167,8 +168,37 @@ def _add_frames(
     return frames
 
 
-def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path) -> DatasetManifest:
+def _add_frames(
+    root: Path,
+    meta_path: Path,
+    split: str,
+    entries: list[ImageEntry],
+    train_split: list[str],
+    eval_split: list[str],
+) -> list[dict[str, Any]]:
+    meta = _read_json_object(meta_path)
+    frames = _frames(meta, meta_path)
+    return _add_frame_list(root, frames, split, entries, train_split, eval_split)
+
+
+def _subsample(frames: list[dict[str, Any]], count: int | None) -> list[dict[str, Any]]:
+    if count is None:
+        return frames
+    if count < 1:
+        raise ValueError("max_frames must be positive or None")
+    if len(frames) <= count:
+        return frames
+    if count == 1:
+        return [frames[0]]
+    last = len(frames) - 1
+    divisor = count - 1
+    return [frames[(idx * last) // divisor] for idx in range(count)]
+
+
+def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path, max_frames: int | None = None) -> DatasetManifest:
     """Load NeRF-synthetic transforms and emit a normalized DatasetManifest."""
+    if max_frames is not None and max_frames < 1:
+        raise ValueError("max_frames must be positive or None")
     scene_input = Path(scene_dir).expanduser()
     if scene_input.is_symlink():
         raise ValueError(f"Scene directory symlinks are not accepted: {scene_input}")
@@ -187,15 +217,28 @@ def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path) -> DatasetMan
 
     if train_transforms.is_file():
         focal_source_meta = _read_json_object(train_transforms)
-        _add_frames(root, train_transforms, "train", entries, train_split, eval_split)
+        train_frames = _frames(focal_source_meta, train_transforms)
+        test_frames: list[dict[str, Any]] = []
+        if test_transforms.is_file():
+            eval_meta = _read_json_object(test_transforms)
+            test_frames = _frames(eval_meta, test_transforms)
+
+        if max_frames is not None and len(train_frames) + len(test_frames) > max_frames:
+            tagged = [("train", frame) for frame in train_frames] + [("eval", frame) for frame in test_frames]
+            chosen = _subsample(tagged, max_frames)  # type: ignore[arg-type]
+            train_frames = [frame for split, frame in chosen if split == "train"]  # type: ignore[misc]
+            test_frames = [frame for split, frame in chosen if split == "eval"]  # type: ignore[misc]
+
+        _add_frame_list(root, train_frames, "train", entries, train_split, eval_split)
         transforms_paths.append(str(train_transforms))
         if test_transforms.is_file():
-            _add_frames(root, test_transforms, "eval", entries, train_split, eval_split)
+            _add_frame_list(root, test_frames, "eval", entries, train_split, eval_split)
             transforms_paths.append(str(test_transforms))
     elif single_transforms.is_file():
         meta = _read_json_object(single_transforms)
         focal_source_meta = meta
         frames = _frames(meta, single_transforms)
+        frames = _subsample(frames, max_frames)
         for idx, frame in enumerate(frames):
             _pose(frame)
             image_path = _resolve_frame_path(root, frame.get("file_path"))
@@ -221,6 +264,7 @@ def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path) -> DatasetMan
     width = entries[0].width
     height = entries[0].height
     focal = _focal_px(focal_source_meta, width, height)
+    focal_valid = focal is not None and math.isfinite(focal) and focal > 0.0
 
     destination_input = Path(output_dir).expanduser()
     if destination_input.is_symlink():
@@ -230,11 +274,13 @@ def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path) -> DatasetMan
 
     image_count = len(entries)
     retained_frames = image_count
-    metadata: dict[str, Any] = {"format": "nerf_synthetic", "transforms_paths": transforms_paths}
-    if focal is not None and math.isfinite(focal) and focal > 0.0:
+    metadata: dict[str, Any] = {
+        "format": "nerf_synthetic",
+        "transforms_paths": transforms_paths,
+        "focal_valid": focal_valid,
+    }
+    if focal_valid and focal is not None:
         metadata["focal"] = focal
-    else:
-        metadata["focal_valid"] = False
 
     manifest = DatasetManifest(
         dataset_id=root.name or "nerf_synthetic",
@@ -243,7 +289,7 @@ def load_nerf_synthetic_dataset(scene_dir: Path, output_dir: Path) -> DatasetMan
         transforms_path=transforms_paths[0] if transforms_paths else None,
         coordinate_convention="opengl",
         camera_model="PINHOLE",
-        ready=True,
+        ready=focal_valid,
         total_input_frames=image_count,
         retained_frames=retained_frames,
         rejected_frames=0,
@@ -283,7 +329,7 @@ def validate_dataset_dir(dataset_dir: Path) -> ValidationReport:
             with tempfile.TemporaryDirectory() as tmp_dir:
                 manifest = load_nerf_synthetic_dataset(dataset_path, Path(tmp_dir))
             return ValidationReport(
-                valid=True,
+                valid=manifest.ready,
                 dataset_path=str(dataset_path),
                 source_type="prepared_dataset",
                 image_count=manifest.image_count,

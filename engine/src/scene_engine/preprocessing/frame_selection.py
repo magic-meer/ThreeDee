@@ -110,35 +110,40 @@ def select_frames(
     if max_frames is not None and len(candidates) > max_frames:
         indices = _deterministic_indices(len(candidates), max_frames)
         chosen = [candidates[idx] for idx in indices]
-        rejected_by_subsample = len(candidates) - len(chosen)
-        rejection_reasons["max_frames"] = rejection_reasons.get("max_frames", 0) + rejected_by_subsample
+        rejection_reasons["max_frames"] = rejection_reasons.get("max_frames", 0) + len(candidates) - len(chosen)
         candidates = chosen
 
     outputs: list[Path] = []
+    created_outputs: list[Path] = []
     occupied: set[Path] = set()
-    for source, _ in candidates:
-        try:
-            resolved_source = source.resolve()
-            if resolved_source.is_relative_to(destination_root):
-                outputs.append(resolved_source)
-                continue
-        except OSError:
-            pass
-        destination = _unique_destination(destination_root, source, occupied)
-        shutil.copyfile(source, destination, follow_symlinks=False)
-        outputs.append(destination)
+    try:
+        for source, _ in candidates:
+            try:
+                resolved_source = source.resolve()
+                if resolved_source.is_relative_to(destination_root):
+                    outputs.append(resolved_source)
+                    continue
+            except OSError:
+                pass
+            destination = _unique_destination(destination_root, source, occupied)
+            try:
+                shutil.copyfile(source, destination, follow_symlinks=False)
+            except BaseException:
+                destination.unlink(missing_ok=True)
+                raise
+            outputs.append(destination)
+            created_outputs.append(destination)
 
-    retained_count = len(outputs)
-    rejected_count = extracted_count - retained_count
-    stats = FrameSelectionStats(
-        extracted_count=extracted_count,
-        rejected_count=rejected_count,
-        retained_count=retained_count,
-        rejection_reasons=rejection_reasons,
-        sampling_policy="deterministic_evenly_spaced",
-        selected_filenames=[path.name for path in outputs],
-    )
-    _ = pre_subsample_count
-    _ = rejected_by_subsample
+        stats = FrameSelectionStats(
+            extracted_count=extracted_count,
+            rejected_count=extracted_count - len(outputs),
+            retained_count=len(outputs),
+            rejection_reasons=rejection_reasons,
+            sampling_policy="deterministic_evenly_spaced",
+            selected_filenames=[path.name for path in outputs],
+        )
+    except BaseException:
+        for created in created_outputs:
+            created.unlink(missing_ok=True)
+        raise
     return outputs, stats
-

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -175,6 +176,19 @@ def _is_video(source: Path) -> bool:
     return source.is_file() and source.suffix.lower() in video_extensions
 
 
+def _remove_created_directory_contents(path: Path, created_directory: bool) -> None:
+    if not path.is_dir():
+        return
+    if created_directory:
+        shutil.rmtree(path)
+        return
+    for child in path.iterdir():
+        if child.is_symlink() or child.is_file():
+            child.unlink(missing_ok=True)
+        elif child.is_dir():
+            shutil.rmtree(child)
+
+
 def _prepare_unposed_frames(
     raw_frames: list[Path],
     output_dir: Path,
@@ -183,42 +197,50 @@ def _prepare_unposed_frames(
     source_label: str,
     max_frames: int | None,
 ) -> DatasetManifest:
-    from scene_engine.camera.colmap import run_colmap_sfm
+    from scene_engine.camera.colmap import export_colmap_transforms, run_colmap_sfm
+    from scene_engine.preprocessing.dataset_adapter import load_nerf_synthetic_dataset
     from scene_engine.preprocessing.frame_selection import select_frames
 
     if not raw_frames:
         raise ValueError("No validated input images found to prepare.")
     images_dir = output_dir / "images"
-    retained, stats = select_frames(raw_frames, images_dir, max_frames=max_frames)
-    if not retained:
-        raise ValueError("No frames retained after validation/filtering; cannot run COLMAP.")
-    colmap = run_colmap_sfm(images_dir, output_dir / "colmap")
+    images_dir_preexisted = images_dir.exists()
+    if images_dir_preexisted:
+        if images_dir.is_symlink():
+            raise ValueError(f"Output images directory must not be a symlink: {images_dir}")
+        if any(images_dir.iterdir()):
+            raise ValueError(f"Output images directory is not empty: {images_dir}")
 
-    dimensions = [validate_image_file(path) for path in retained]
-    widths = {width for width, _ in dimensions}
-    heights = {height for _, height in dimensions}
-    image_count = len(retained)
-    retained_count = image_count
-    manifest = DatasetManifest(
-        dataset_id=source_label or output_dir.name or "prepared",
-        source_type=source_type,  # type: ignore[arg-type]
-        dataset_path=str(output_dir),
-        coordinate_convention="opengl_nerfstudio",
-        camera_model=colmap.camera_model or "OPENCV",
-        ready=colmap.succeeded,
-        total_input_frames=stats.extracted_count,
-        retained_frames=retained_count,
-        rejected_frames=stats.rejected_count,
-        image_count=image_count,
-        uniform_width=widths.pop() if len(widths) == 1 else None,
-        uniform_height=heights.pop() if len(heights) == 1 else None,
-        train_split=[],
-        eval_split=[],
-        frame_selection=stats,
-        colmap=colmap,
-        metadata={"retained_frames": retained_count},
-    )
-    atomic_write_json(output_dir / "dataset_manifest.json", manifest)
+    transforms_path = output_dir / "transforms.json"
+    transforms_preexisted = transforms_path.exists() or transforms_path.is_symlink()
+    manifest_path = output_dir / "dataset_manifest.json"
+    manifest_preexisted = manifest_path.exists() or manifest_path.is_symlink()
+    colmap_output_dir = output_dir / "colmap"
+    try:
+        retained, stats = select_frames(raw_frames, images_dir, max_frames=max_frames)
+        if not retained:
+            raise ValueError("No frames retained after validation/filtering; cannot run COLMAP.")
+        colmap = run_colmap_sfm(images_dir, colmap_output_dir)
+        export_colmap_transforms(colmap_output_dir, images_dir, output_dir)
+
+        manifest = load_nerf_synthetic_dataset(output_dir, output_dir)
+        manifest.source_type = source_type  # type: ignore[assignment]
+        manifest.dataset_id = source_label or output_dir.name or "prepared"
+        manifest.total_input_frames = stats.extracted_count
+        manifest.retained_frames = len(retained)
+        manifest.rejected_frames = stats.rejected_count
+        manifest.frame_selection = stats
+        manifest.colmap = colmap
+        manifest.ready = manifest.ready and colmap.succeeded
+        manifest.metadata.update({"retained_frames": len(retained)})
+        atomic_write_json(manifest_path, manifest)
+    except BaseException:
+        _remove_created_directory_contents(images_dir, not images_dir_preexisted)
+        if not transforms_preexisted:
+            transforms_path.unlink(missing_ok=True)
+        if not manifest_preexisted:
+            manifest_path.unlink(missing_ok=True)
+        raise
     return manifest
 
 
@@ -262,7 +284,7 @@ def prepare(
         output_dir.mkdir(parents=True, exist_ok=True)
 
         if _is_prepared_scene(source):
-            manifest = load_nerf_synthetic_dataset(source, output_dir)
+            manifest = load_nerf_synthetic_dataset(source, output_dir, max_frames=max_frames)
         elif source.is_dir():
             raw_frames = find_image_files(source)
             for frame in raw_frames:
@@ -275,28 +297,50 @@ def prepare(
                 max_frames=max_frames,
             )
         elif _is_zip_archive(source):
-            safe_extract_archive(source, output_dir / "extracted")
-            raw_frames = find_image_files(output_dir / "extracted")
-            for frame in raw_frames:
-                validate_image_file(frame)
-            manifest = _prepare_unposed_frames(
-                raw_frames,
-                output_dir,
-                source_type="images",
-                source_label=source.stem or "archive",
-                max_frames=max_frames,
-            )
+            extracted_root = output_dir / "extracted"
+            extracted_root_preexisted = extracted_root.exists() or extracted_root.is_symlink()
+            try:
+                safe_extract_archive(source, extracted_root)
+                raw_frames = find_image_files(extracted_root)
+                for frame in raw_frames:
+                    validate_image_file(frame)
+                manifest = _prepare_unposed_frames(
+                    raw_frames,
+                    output_dir,
+                    source_type="images",
+                    source_label=source.stem or "archive",
+                    max_frames=max_frames,
+                )
+            except BaseException:
+                if not extracted_root_preexisted and extracted_root.is_dir() and not extracted_root.is_symlink():
+                    shutil.rmtree(extracted_root)
+                elif not extracted_root_preexisted and extracted_root.is_symlink():
+                    extracted_root.unlink(missing_ok=True)
+                raise
         elif _is_video(source):
-            from scene_engine.preprocessing.video import extract_video_frames
+            from scene_engine.preprocessing.video import DEFAULT_MAX_VIDEO_FRAMES, extract_video_frames
 
-            raw_frames = extract_video_frames(source, output_dir / "raw_frames")
-            manifest = _prepare_unposed_frames(
-                raw_frames,
-                output_dir,
-                source_type="video",
-                source_label=source.stem or "video",
-                max_frames=max_frames,
-            )
+            raw_root = output_dir / "raw_frames"
+            raw_root_preexisted = raw_root.exists() or raw_root.is_symlink()
+            try:
+                raw_frames = extract_video_frames(
+                    source,
+                    raw_root,
+                    max_frames=max_frames if max_frames is not None else DEFAULT_MAX_VIDEO_FRAMES,
+                )
+                manifest = _prepare_unposed_frames(
+                    raw_frames,
+                    output_dir,
+                    source_type="video",
+                    source_label=source.stem or "video",
+                    max_frames=max_frames,
+                )
+            except BaseException:
+                if not raw_root_preexisted and raw_root.is_dir() and not raw_root.is_symlink():
+                    shutil.rmtree(raw_root)
+                elif not raw_root_preexisted and raw_root.is_symlink():
+                    raw_root.unlink(missing_ok=True)
+                raise
         elif source.is_file():
             validate_image_file(source)
             manifest = _prepare_unposed_frames(
@@ -308,11 +352,12 @@ def prepare(
             )
         else:
             raise ValueError(f"Unsupported input path: {source}")
-    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+    except Exception as exc:
+        message = str(exc) or type(exc).__name__
         if json_output:
-            typer.echo(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+            typer.echo(json.dumps({"status": "failed", "error": message, "error_type": type(exc).__name__}, indent=2))
         else:
-            typer.echo(f"prepare failed: {exc}", err=True)
+            typer.echo(f"prepare failed: {message}", err=True)
         raise typer.Exit(code=1) from exc
 
     if json_output:

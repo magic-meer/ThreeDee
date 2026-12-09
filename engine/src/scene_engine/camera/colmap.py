@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import shutil
 import struct
 import subprocess
 from pathlib import Path
 
 from scene_engine.camera.validation import validate_colmap_registration
-from scene_engine.contracts import ColmapSummary
+from scene_engine.contracts import ColmapSummary, atomic_write_json
+from scene_engine.preprocessing.dataset_adapter import opencv_to_opengl_c2w
 from scene_engine.preprocessing.image_validation import find_image_files, validate_image_file
 
 
@@ -37,21 +39,30 @@ def _run_colmap(command: list[str], stage: str) -> str:
     return (result.stdout or "") + (result.stderr or "")
 
 
-def _read_colmap_images_bin(path: Path) -> int:
+def _read_colmap_images_bin_records(path: Path) -> list[dict[str, object]]:
     if not path.is_file():
-        return 0
+        return []
     data = path.read_bytes()
     if len(data) < 8:
         raise ValueError(f"Truncated COLMAP images file: {path}")
     num_images = struct.unpack_from("<Q", data, 0)[0]
     pos = 8
+    records: list[dict[str, object]] = []
     for _ in range(num_images):
         if pos + 64 > len(data):
             raise ValueError(f"Truncated COLMAP image header in: {path}")
+        image_id = struct.unpack_from("<I", data, pos)[0]
+        qvec = list(struct.unpack_from("<4d", data, pos + 4))
+        tvec = list(struct.unpack_from("<3d", data, pos + 36))
+        camera_id = struct.unpack_from("<I", data, pos + 60)[0]
         pos += 64
         name_end = data.find(b"\x00", pos)
         if name_end < 0:
             raise ValueError(f"Truncated COLMAP image name in: {path}")
+        try:
+            name = data[pos:name_end].decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Non-UTF-8 COLMAP image name in: {path}") from exc
         pos = name_end + 1
         if pos + 8 > len(data):
             raise ValueError(f"Truncated COLMAP point count in: {path}")
@@ -61,7 +72,20 @@ def _read_colmap_images_bin(path: Path) -> int:
         if points_end > len(data):
             raise ValueError(f"Truncated COLMAP point observations in: {path}")
         pos = points_end
-    return int(num_images)
+        records.append(
+            {
+                "image_id": image_id,
+                "qvec": qvec,
+                "tvec": tvec,
+                "camera_id": camera_id,
+                "name": name,
+            }
+        )
+    return records
+
+
+def _read_colmap_images_bin(path: Path) -> int:
+    return len(_read_colmap_images_bin_records(path))
 
 
 def _read_colmap_points3d_bin(path: Path) -> int:
@@ -216,3 +240,181 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
         log_path.write_text("\n".join(logs), encoding="utf-8")
     summary.log_path = log_path.name
     return summary
+
+
+CAMERA_MODEL_NUM_PARAMS = {
+    0: 3,
+    1: 4,
+    2: 4,
+    3: 5,
+    4: 8,
+    5: 8,
+    6: 12,
+    7: 5,
+    8: 4,
+    9: 5,
+    10: 12,
+}
+
+
+def _read_colmap_cameras_bin(path: Path) -> dict[int, dict[str, object]]:
+    if not path.is_file():
+        raise ValueError(f"COLMAP cameras.bin not found: {path}")
+    data = path.read_bytes()
+    if len(data) < 8:
+        raise ValueError(f"Truncated COLMAP cameras file: {path}")
+    num_cameras = struct.unpack_from("<Q", data, 0)[0]
+    pos = 8
+    cameras: dict[int, dict[str, object]] = {}
+    for _ in range(num_cameras):
+        if pos + 24 > len(data):
+            raise ValueError(f"Truncated COLMAP camera header in: {path}")
+        camera_id = struct.unpack_from("<I", data, pos)[0]
+        model_id = struct.unpack_from("<i", data, pos + 4)[0]
+        width = struct.unpack_from("<Q", data, pos + 8)[0]
+        height = struct.unpack_from("<Q", data, pos + 16)[0]
+        pos += 24
+        if model_id not in CAMERA_MODEL_NUM_PARAMS:
+            raise ValueError(f"Unsupported COLMAP camera model id={model_id} in {path}")
+        param_count = CAMERA_MODEL_NUM_PARAMS[model_id]
+        params_end = pos + param_count * 8
+        if params_end > len(data):
+            raise ValueError(f"Truncated COLMAP camera parameters in: {path}")
+        params = list(struct.unpack_from(f"<{param_count}d", data, pos))
+        pos = params_end
+        cameras[int(camera_id)] = {
+            "model_id": model_id,
+            "width": int(width),
+            "height": int(height),
+            "params": params,
+        }
+    return cameras
+
+
+def _quaternion_rotation(qvec: list[float]) -> object:
+    import numpy as np
+
+    q = np.asarray(qvec, dtype=np.float64)
+    norm = float(np.linalg.norm(q))
+    if not np.isfinite(q).all() or norm == 0.0:
+        raise ValueError("COLMAP image has invalid quaternion")
+    qw, qx, qy, qz = q / norm
+    return np.array(
+        [
+            [1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qz * qw), 2.0 * (qx * qz + qy * qw)],
+            [2.0 * (qx * qy + qz * qw), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qx * qw)],
+            [2.0 * (qx * qz - qy * qw), 2.0 * (qy * qz + qx * qw), 1.0 - 2.0 * (qx * qx + qy * qy)],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _colmap_pose_to_opengl_c2w(record: dict[str, object]) -> list[list[float]]:
+    import numpy as np
+
+    w2c = np.eye(4, dtype=np.float64)
+    w2c[:3, :3] = _quaternion_rotation(list(record["qvec"]))  # type: ignore[arg-type]
+    w2c[:3, 3] = np.asarray(record["tvec"], dtype=np.float64)
+    c2w_cv = np.linalg.inv(w2c)
+    c2w_gl = opencv_to_opengl_c2w(c2w_cv)
+    if not np.isfinite(c2w_gl).all():
+        raise ValueError("COLMAP image has invalid pose")
+    return c2w_gl.tolist()
+
+
+def _camera_intrinsics(camera: dict[str, object]) -> dict[str, float | int | str]:
+    model_id = int(camera["model_id"])  # type: ignore[arg-type]
+    params = list(camera["params"])  # type: ignore[arg-type]
+    width = int(camera["width"])  # type: ignore[arg-type]
+    height = int(camera["height"])  # type: ignore[arg-type]
+    if model_id == 0:
+        fl_x = fl_y = float(params[0])
+        cx, cy = float(params[1]), float(params[2])
+    elif model_id in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}:
+        if model_id == 1:
+            fl_x, fl_y, cx, cy = map(float, params[:4])
+        elif model_id in {2, 3, 8}:
+            fl_x = fl_y = float(params[0])
+            cx, cy = float(params[1]), float(params[2])
+        elif model_id in {4, 5, 6, 10}:
+            fl_x, fl_y, cx, cy = map(float, params[:4])
+        elif model_id == 7:
+            fl_x = fl_y = float(params[0])
+            cx, cy = float(params[1]), float(params[2])
+        else:
+            fl_x = fl_y = float(params[0])
+            cx, cy = float(params[1]), float(params[2])
+    else:
+        raise ValueError(f"Unsupported COLMAP camera model id={model_id}")
+    if fl_x <= 0.0 or fl_y <= 0.0 or width < 1 or height < 1:
+        raise ValueError("COLMAP camera has invalid intrinsics")
+    output: dict[str, float | int | str] = {
+        "w": width,
+        "h": height,
+        "fl_x": fl_x,
+        "fl_y": fl_y,
+        "cx": cx,
+        "cy": cy,
+        "camera_model": "OPENCV",
+    }
+    output["camera_angle_x"] = 2.0 * math.atan(width / (2.0 * fl_x))
+    output["camera_angle_y"] = 2.0 * math.atan(height / (2.0 * fl_y))
+    return output
+
+
+def _safe_colmap_image_name(name: str) -> str:
+    relative = name.replace("\\", "/")
+    parts = [part for part in relative.split("/") if part]
+    if relative.startswith("/") or any(part == ".." for part in parts):
+        raise ValueError(f"Unsafe COLMAP image name: {name!r}")
+    if len(relative) >= 2 and relative[1] == ":":
+        raise ValueError(f"Unsafe COLMAP image name: {name!r}")
+    if not parts:
+        raise ValueError(f"Empty COLMAP image name: {name!r}")
+    return "/".join(parts)
+
+
+def export_colmap_transforms(colmap_output_dir: Path, images_dir: Path, dataset_dir: Path) -> Path:
+    """Export a registered COLMAP sparse model as NeRF/OpenGL transforms.json."""
+    colmap_root = Path(colmap_output_dir).expanduser().resolve()
+    images_root = Path(images_dir).expanduser().resolve()
+    dataset_root = Path(dataset_dir).expanduser().resolve()
+    model_dir = _model_dir(colmap_root / "sparse")
+    if model_dir is None:
+        raise ValueError("COLMAP sparse model not found; cannot export camera poses.")
+    if not images_root.is_relative_to(dataset_root):
+        raise ValueError("images_dir must be inside dataset_dir")
+
+    cameras = _read_colmap_cameras_bin(model_dir / "cameras.bin")
+    image_records = _read_colmap_images_bin_records(model_dir / "images.bin")
+    if not image_records:
+        raise ValueError("COLMAP registered image list is empty; cannot export camera poses.")
+    images_relative = images_root.relative_to(dataset_root).as_posix()
+    frames: list[dict[str, object]] = []
+    first_camera: dict[str, object] | None = None
+    for record in sorted(image_records, key=lambda item: str(item["name"])):
+        camera_id = int(record["camera_id"])  # type: ignore[arg-type]
+        if camera_id not in cameras:
+            raise ValueError(f"COLMAP image references missing camera_id={camera_id}")
+        camera = cameras[camera_id]
+        if first_camera is None:
+            first_camera = camera
+        name = _safe_colmap_image_name(str(record["name"]))
+        image_file = images_root / name
+        if image_file.is_file():
+            image_file.resolve().relative_to(images_root)
+        file_path = f"{images_relative}/{name}" if images_relative != "." else name
+        frames.append(
+            {
+                "file_path": file_path,
+                "transform_matrix": _colmap_pose_to_opengl_c2w(record),
+            }
+        )
+    if not frames or first_camera is None:
+        raise ValueError("No COLMAP poses to export.")
+
+    payload: dict[str, object] = dict(_camera_intrinsics(first_camera))
+    payload["frames"] = frames
+    output_path = dataset_root / "transforms.json"
+    atomic_write_json(output_path, payload)
+    return output_path
