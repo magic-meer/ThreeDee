@@ -171,8 +171,6 @@ def test_cli_doctor_outputs_valid_json():
 @pytest.mark.parametrize(
     "args",
     [
-        ["validate-dataset", "--data", "storage/datasets/ds-1", "--json"],
-        ["prepare", "--input", "storage/uploads/ds-1", "--output", "storage/datasets/ds-1", "--json"],
         ["evaluate", "--run", "storage/runs/job-1", "--json"],
     ],
 )

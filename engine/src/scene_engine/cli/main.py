@@ -8,9 +8,11 @@ from typing import Any
 
 import typer
 
-from scene_engine.contracts import JobSpec, ResultManifest
+from scene_engine.contracts import DatasetManifest, JobSpec, ResultManifest, ValidationReport, atomic_write_json
 from scene_engine.hardware import DoctorReport, inspect_environment
 from scene_engine.methods.base import run_job
+from scene_engine.preprocessing.dataset_adapter import load_nerf_synthetic_dataset, validate_dataset_dir
+from scene_engine.preprocessing.image_validation import find_image_files, safe_extract_archive, validate_image_file
 
 app = typer.Typer(
     name="scene-engine",
@@ -46,6 +48,20 @@ def _print_doctor_human(report: DoctorReport) -> None:
             typer.echo(f"  - {name:<15}: missing")
     typer.echo(f"Profile          : {report.recommended_profile}")
     typer.echo(f"GPU Validation   : {report.gpu_validation_status}")
+
+
+def _print_validation_human(report: ValidationReport) -> None:
+    """Render a readable dataset validation report."""
+    typer.echo(f"valid       : {report.valid}")
+    typer.echo(f"source_type : {report.source_type}")
+    typer.echo(f"images      : {report.image_count}")
+    typer.echo(f"has_poses   : {report.has_poses}")
+    if report.uniform_width is not None and report.uniform_height is not None:
+        typer.echo(f"dimensions  : {report.uniform_width}x{report.uniform_height}")
+    for warning in report.warnings:
+        typer.echo(f"warning     : {warning}")
+    for error in report.errors:
+        typer.echo(f"error       : {error}", err=True)
 
 
 def _print_result_human(result: ResultManifest) -> None:
@@ -104,7 +120,7 @@ def validate_dataset(
     data: Path = typer.Option(
         ...,
         "--data",
-        help="Path to an input dataset directory or media file.",
+        help="Path to an input dataset directory or image file.",
     ),
     json_output: bool = typer.Option(
         False,
@@ -112,8 +128,98 @@ def validate_dataset(
         help="Emit machine-readable JSON output.",
     ),
 ) -> None:
-    """Validate an input video, image folder, or prepared dataset."""
-    _emit_stub_notice("validate-dataset", {"data": str(data)}, json_output)
+    """Validate an input image, image folder, or prepared dataset."""
+    try:
+        if data.expanduser().is_file():
+            width, height = validate_image_file(data.expanduser())
+            report = ValidationReport(
+                valid=True,
+                dataset_path=str(data.expanduser().resolve()),
+                source_type="images",
+                image_count=1,
+                uniform_width=width,
+                uniform_height=height,
+                has_poses=False,
+            )
+        else:
+            report = validate_dataset_dir(data)
+    except Exception as exc:
+        report = ValidationReport(valid=False, errors=[str(exc)])
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        _print_validation_human(report)
+    if not report.valid:
+        raise typer.Exit(code=1)
+
+
+def _is_prepared_scene(source: Path) -> bool:
+    if not source.is_dir():
+        return False
+    return any(
+        (source / name).is_file()
+        for name in ("transforms_train.json", "transforms_test.json", "transforms.json")
+    )
+
+
+def _is_zip_archive(source: Path) -> bool:
+    if source.is_symlink() or not source.is_file():
+        return False
+    with source.open("rb") as handle:
+        header = handle.read(4)
+    return header.startswith(b"PK")
+
+
+def _is_video(source: Path) -> bool:
+    video_extensions = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm", ".mts", ".m2ts"}
+    return source.is_file() and source.suffix.lower() in video_extensions
+
+
+def _prepare_unposed_frames(
+    raw_frames: list[Path],
+    output_dir: Path,
+    *,
+    source_type: str,
+    source_label: str,
+    max_frames: int | None,
+) -> DatasetManifest:
+    from scene_engine.camera.colmap import run_colmap_sfm
+    from scene_engine.preprocessing.frame_selection import select_frames
+
+    if not raw_frames:
+        raise ValueError("No validated input images found to prepare.")
+    images_dir = output_dir / "images"
+    retained, stats = select_frames(raw_frames, images_dir, max_frames=max_frames)
+    if not retained:
+        raise ValueError("No frames retained after validation/filtering; cannot run COLMAP.")
+    colmap = run_colmap_sfm(images_dir, output_dir / "colmap")
+
+    dimensions = [validate_image_file(path) for path in retained]
+    widths = {width for width, _ in dimensions}
+    heights = {height for _, height in dimensions}
+    image_count = len(retained)
+    retained_count = image_count
+    manifest = DatasetManifest(
+        dataset_id=source_label or output_dir.name or "prepared",
+        source_type=source_type,  # type: ignore[arg-type]
+        dataset_path=str(output_dir),
+        coordinate_convention="opengl_nerfstudio",
+        camera_model=colmap.camera_model or "OPENCV",
+        ready=colmap.succeeded,
+        total_input_frames=stats.extracted_count,
+        retained_frames=retained_count,
+        rejected_frames=stats.rejected_count,
+        image_count=image_count,
+        uniform_width=widths.pop() if len(widths) == 1 else None,
+        uniform_height=heights.pop() if len(heights) == 1 else None,
+        train_split=[],
+        eval_split=[],
+        frame_selection=stats,
+        colmap=colmap,
+        metadata={"retained_frames": retained_count},
+    )
+    atomic_write_json(output_dir / "dataset_manifest.json", manifest)
+    return manifest
 
 
 @app.command("prepare")
@@ -121,7 +227,7 @@ def prepare(
     input_path: Path = typer.Option(
         ...,
         "--input",
-        help="Path to an input video file or image directory.",
+        help="Path to a prepared scene, image directory, image, ZIP archive, or video file.",
     ),
     output_path: Path = typer.Option(
         ...,
@@ -141,15 +247,84 @@ def prepare(
     ),
 ) -> None:
     """Prepare raw video/images into a normalized dataset with camera metadata."""
-    _emit_stub_notice(
-        "prepare",
-        {
-            "input": str(input_path),
-            "output": str(output_path),
-            "max_frames": max_frames,
-        },
-        json_output,
-    )
+    try:
+        source_input = input_path.expanduser()
+        if source_input.is_symlink():
+            raise ValueError(f"Input symlinks are not accepted: {source_input}")
+        source = source_input.resolve()
+        if not source.exists():
+            raise ValueError(f"Input path not found: {source}")
+
+        destination_input = output_path.expanduser()
+        if destination_input.is_symlink():
+            raise ValueError(f"Output directory must not be a symlink: {destination_input}")
+        output_dir = destination_input.resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+
+        if _is_prepared_scene(source):
+            manifest = load_nerf_synthetic_dataset(source, output_dir)
+        elif source.is_dir():
+            raw_frames = find_image_files(source)
+            for frame in raw_frames:
+                validate_image_file(frame)
+            manifest = _prepare_unposed_frames(
+                raw_frames,
+                output_dir,
+                source_type="images",
+                source_label=source.name or "images",
+                max_frames=max_frames,
+            )
+        elif _is_zip_archive(source):
+            safe_extract_archive(source, output_dir / "extracted")
+            raw_frames = find_image_files(output_dir / "extracted")
+            for frame in raw_frames:
+                validate_image_file(frame)
+            manifest = _prepare_unposed_frames(
+                raw_frames,
+                output_dir,
+                source_type="images",
+                source_label=source.stem or "archive",
+                max_frames=max_frames,
+            )
+        elif _is_video(source):
+            from scene_engine.preprocessing.video import extract_video_frames
+
+            raw_frames = extract_video_frames(source, output_dir / "raw_frames")
+            manifest = _prepare_unposed_frames(
+                raw_frames,
+                output_dir,
+                source_type="video",
+                source_label=source.stem or "video",
+                max_frames=max_frames,
+            )
+        elif source.is_file():
+            validate_image_file(source)
+            manifest = _prepare_unposed_frames(
+                [source],
+                output_dir,
+                source_type="images",
+                source_label=source.stem or "image",
+                max_frames=max_frames,
+            )
+        else:
+            raise ValueError(f"Unsupported input path: {source}")
+    except (ValueError, RuntimeError, FileNotFoundError) as exc:
+        if json_output:
+            typer.echo(json.dumps({"status": "failed", "error": str(exc)}, indent=2))
+        else:
+            typer.echo(f"prepare failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    if json_output:
+        typer.echo(manifest.model_dump_json(indent=2))
+    else:
+        typer.echo(f"status    : {manifest.ready}")
+        typer.echo(f"source    : {manifest.source_type}")
+        typer.echo(f"images    : {manifest.image_count}")
+        typer.echo(f"manifest  : {output_dir / 'dataset_manifest.json'}")
+        if manifest.colmap is not None:
+            typer.echo(f"registered: {manifest.colmap.registered_images}/{manifest.colmap.total_images}")
+            typer.echo(f"sparse    : {manifest.colmap.sparse_points}")
 
 
 @app.command("run")
