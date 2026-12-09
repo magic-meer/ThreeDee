@@ -72,6 +72,14 @@ def get_method(name: str) -> ReconstructionMethod:
         from scene_engine.methods.tiny_nerf_adapter import TinyNeRFMethod
 
         register_method("tiny_nerf", TinyNeRFMethod)
+    if key == "nerfacto" and key not in _METHOD_REGISTRY:
+        from scene_engine.methods.nerfacto import NerfactoMethod
+
+        register_method("nerfacto", NerfactoMethod)
+    if key == "splatfacto" and key not in _METHOD_REGISTRY:
+        from scene_engine.methods.splatfacto import SplatfactoMethod
+
+        register_method("splatfacto", SplatfactoMethod)
     try:
         method_cls = _METHOD_REGISTRY[key]
     except KeyError:
