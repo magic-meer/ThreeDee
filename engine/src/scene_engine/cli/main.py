@@ -8,7 +8,9 @@ from typing import Any
 
 import typer
 
+from scene_engine.contracts import JobSpec, ResultManifest
 from scene_engine.hardware import DoctorReport, inspect_environment
+from scene_engine.methods.base import run_job
 
 app = typer.Typer(
     name="scene-engine",
@@ -163,16 +165,39 @@ def run(
     ),
 ) -> None:
     """Execute a reconstruction job using the specified method or job.json."""
-    _emit_stub_notice(
-        "run",
-        {
-            "job": str(job_file) if job_file is not None else None,
-            "method": method,
-            "data": str(data) if data is not None else None,
-            "output": str(output) if output is not None else None,
-        },
-        json_output,
-    )
+    if job_file is not None:
+        job = JobSpec.model_validate_json(job_file.read_text(encoding="utf-8"))
+    else:
+        if method is None:
+            raise typer.BadParameter("--method is required unless --job is provided.")
+        if data is None:
+            raise typer.BadParameter("--data is required unless --job is provided.")
+        if output is None:
+            raise typer.BadParameter("--output is required unless --job is provided.")
+        method_name = method.replace("-", "_")
+        job = JobSpec.model_validate(
+            {
+                "job_id": f"cli-{method_name}-{output.name or 'run'}",
+                "project_id": "cli",
+                "dataset_id": data.name or "dataset",
+                "method": method_name,
+                "dataset_path": str(data),
+                "output_dir": str(output),
+                "device_policy": "cpu_development",
+            }
+        )
+
+    result = run_job(job)
+    if json_output:
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+        typer.echo(f"status    : {result.status}")
+        typer.echo(f"method    : {result.method}")
+        typer.echo(f"is_mock   : {result.is_mock}")
+        typer.echo(f"job_id    : {result.job_id}")
+        typer.echo(f"artifacts : {len(result.artifacts)}")
+        for warning in result.warnings:
+            typer.echo(f"warning   : {warning}")
 
 
 @app.command("evaluate")
@@ -206,4 +231,21 @@ def inspect(
     ),
 ) -> None:
     """Inspect a reconstruction run's manifest, metrics, and artifacts."""
-    _emit_stub_notice("inspect", {"run": str(run_dir)}, json_output)
+    result_path = run_dir / "result_manifest.json"
+    if not result_path.is_file():
+        typer.echo(f"result manifest not found: {result_path}", err=True)
+        raise typer.Exit(code=1)
+    result = ResultManifest.model_validate_json(result_path.read_text(encoding="utf-8"))
+    if json_output:
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+        typer.echo(f"status    : {result.status}")
+        typer.echo(f"method    : {result.method}")
+        typer.echo(f"is_mock   : {result.is_mock}")
+        typer.echo(f"job_id    : {result.job_id}")
+        typer.echo(f"metrics   : {len(result.metrics)}")
+        typer.echo(f"artifacts : {len(result.artifacts)}")
+        for warning in result.warnings:
+            typer.echo(f"warning   : {warning}")
+        if result.failure is not None:
+            typer.echo(f"failure   : {result.failure.code}: {result.failure.message}")

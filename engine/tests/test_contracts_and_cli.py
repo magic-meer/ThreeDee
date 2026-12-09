@@ -173,9 +173,7 @@ def test_cli_doctor_outputs_valid_json():
     [
         ["validate-dataset", "--data", "storage/datasets/ds-1", "--json"],
         ["prepare", "--input", "storage/uploads/ds-1", "--output", "storage/datasets/ds-1", "--json"],
-        ["run", "--method", "tiny_nerf", "--data", "storage/datasets/ds-1", "--output", "storage/runs/job-1", "--json"],
         ["evaluate", "--run", "storage/runs/job-1", "--json"],
-        ["inspect", "--run", "storage/runs/job-1", "--json"],
     ],
 )
 def test_cli_stub_subcommands_exit_cleanly(args: list[str]):
