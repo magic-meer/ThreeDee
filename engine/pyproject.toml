@@ -35,6 +35,14 @@ lpips = [
 [project.scripts]
 scene-engine = "scene_engine.cli.main:app"
 
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/scene_engine"]
 

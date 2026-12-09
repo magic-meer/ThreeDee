@@ -68,6 +68,10 @@ def register_method(name: str, cls: type[ReconstructionMethod]) -> None:
 def get_method(name: str) -> ReconstructionMethod:
     """Instantiate a registered reconstruction method by name."""
     key = name.replace("-", "_")
+    if key == "tiny_nerf" and key not in _METHOD_REGISTRY:
+        from scene_engine.methods.tiny_nerf_adapter import TinyNeRFMethod
+
+        register_method("tiny_nerf", TinyNeRFMethod)
     try:
         method_cls = _METHOD_REGISTRY[key]
     except KeyError:
