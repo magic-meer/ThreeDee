@@ -1,0 +1,47 @@
+# Superpowers / local agent scratch
+.superpowers/
+
+# Python virtual environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Environment variables
+.env
+.env.local
+
+# Node / frontend
+node_modules/
+apps/web/dist/
+
+# Runtime storage (keep directory anchor)
+storage/*
+!storage/.gitkeep
+
+# Datasets (keep documentation and directory anchor)
+datasets/*
+!datasets/README.md
+!datasets/.gitkeep
+
+# Model weights, checkpoints, and 3D exports
+*.ply
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+
+# Local databases & logs
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# OS files
+.DS_Store

@@ -1,0 +1,43 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "scene-engine"
+version = "0.1.0"
+description = "Isolated 3D scene reconstruction engine for NeRF, 3DGS, and Tiny NeRF"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "typer>=0.12",
+    "numpy>=1.26",
+    "pillow>=10.0",
+    "opencv-python-headless>=4.9",
+    "psutil>=5.9",
+    "scikit-image>=0.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+torch = [
+    "torch>=2.1",
+]
+nerfstudio = [
+    "nerfstudio>=1.1",
+]
+lpips = [
+    "lpips>=0.1.4",
+]
+
+[project.scripts]
+scene-engine = "scene_engine.cli.main:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/scene_engine"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
