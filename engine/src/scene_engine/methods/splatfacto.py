@@ -15,6 +15,7 @@ class SplatfactoMethod(NerfactoMethod):
     name = "splatfacto"
     train_method = "splatfacto"
     is_mock = False
+    requires_export_tool = True
 
     def export(self, job: JobSpec, result: ResultManifest, output_dir: Path) -> list[Artifact]:
         if any(artifact.kind == "gaussian_ply" for artifact in result.artifacts):

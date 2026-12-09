@@ -132,7 +132,7 @@ def _failed_result(
         finished_at=_now(),
         warnings=list(warnings or []),
         failure=FailureInfo(
-            code=code,
+            code=PENDING_GPU_VALIDATION if pending_gpu_validation else code,
             message=message or code,
             details=dict(details or {}),
             traceback=traceback_text,

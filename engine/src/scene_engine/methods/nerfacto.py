@@ -208,6 +208,7 @@ class NerfactoMethod:
     name = "nerfacto"
     train_method = "nerfacto"
     is_mock = False
+    requires_export_tool = False
 
     def validate(self, job: JobSpec, env: DoctorReport) -> ValidationReport:
         dataset_path = Path(job.dataset_path).expanduser().resolve()
@@ -232,7 +233,7 @@ class NerfactoMethod:
             return ValidationReport(valid=True, dataset_path=str(dataset_path), source_type="prepared_dataset", has_poses=True)
 
         missing = _missing_tools(env, ["ns-train", "ns-eval"])
-        if isinstance(self, SplatfactoMethod):
+        if self.requires_export_tool:
             missing.extend(_missing_tools(env, ["ns-export"]))
         if missing:
             return _pending_validation(job, f"required Nerfstudio CLI tools are missing: {', '.join(sorted(set(missing)))}. Install Nerfstudio.", {"missing_tools": sorted(set(missing))})
