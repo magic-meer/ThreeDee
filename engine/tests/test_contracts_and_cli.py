@@ -168,18 +168,29 @@ def test_cli_doctor_outputs_valid_json():
     assert "gpu_validation_status" in payload
 
 
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["evaluate", "--run", "storage/runs/job-1", "--json"],
-    ],
-)
-def test_cli_stub_subcommands_exit_cleanly(args: list[str]):
+def test_cli_evaluate_writes_null_preserving_report(tmp_path: Path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    result = ResultManifest(
+        job_id="job-1",
+        method="tiny_nerf",
+        status="completed",
+        is_mock=False,
+        metrics={"psnr": MetricRecord(name="psnr", value=22.5, unit="dB", split="eval")},
+    )
+    (run_dir / "result_manifest.json").write_text(result.model_dump_json(), encoding="utf-8")
+
     runner = CliRunner()
-    result = runner.invoke(app, args)
-    assert result.exit_code == 0
-    payload = json.loads(result.stdout)
-    assert payload["status"] == "not_implemented"
+    cli_result = runner.invoke(app, ["evaluate", "--run", str(run_dir), "--json"])
+    assert cli_result.exit_code == 0
+    payload = json.loads(cli_result.stdout)
+    assert payload["metrics"]["psnr"]["value"] == 22.5
+    assert payload["metrics"]["ssim"]["value"] is None
+    assert payload["metrics"]["lpips"]["value"] is None
+    report_path = run_dir / "evaluation_report.json"
+    assert report_path.is_file()
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    assert report["metrics"]["lpips"]["value"] is None
 
 
 def test_relative_path_fields_reject_rooted_and_traversal_paths(tmp_path: Path):

@@ -81,20 +81,6 @@ def _print_result_human(result: ResultManifest) -> None:
             typer.echo("details   : " + json.dumps(result.failure.details, indent=2))
 
 
-def _emit_stub_notice(command: str, options: dict[str, Any], json_output: bool) -> None:
-    """Emit a clear placeholder notice for subcommands wired in later tasks."""
-    payload = {
-        "status": "not_implemented",
-        "command": command,
-        "message": f"'{command}' is a typed CLI stub and will be wired in upcoming engine tasks.",
-        "options": options,
-    }
-    if json_output:
-        typer.echo(json.dumps(payload, indent=2))
-    else:
-        typer.echo(payload["message"])
-
-
 @app.command("doctor")
 def doctor(
     json_output: bool = typer.Option(
@@ -445,8 +431,45 @@ def evaluate(
         help="Emit machine-readable JSON output.",
     ),
 ) -> None:
-    """Evaluate a completed reconstruction run and write EvaluationReport JSON."""
-    _emit_stub_notice("evaluate", {"run": str(run_dir)}, json_output)
+    """Evaluate a reconstruction run and write EvaluationReport JSON without inventing metrics."""
+    from scene_engine.evaluation.report import evaluation_report_from_result
+
+    target_dir = run_dir.expanduser().resolve()
+    result_path = target_dir / "result_manifest.json"
+    if not result_path.is_file():
+        message = f"result manifest not found: {result_path}"
+        if json_output:
+            typer.echo(json.dumps({"status": "failed", "error": message}, indent=2))
+        else:
+            typer.echo(message, err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        result = ResultManifest.model_validate_json(result_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        message = str(exc) or type(exc).__name__
+        if json_output:
+            typer.echo(json.dumps({"status": "failed", "error": message, "error_type": type(exc).__name__}, indent=2))
+        else:
+            typer.echo(f"evaluate failed: {message}", err=True)
+        raise typer.Exit(code=1) from exc
+
+    report = evaluation_report_from_result(result)
+    report_path = target_dir / "evaluation_report.json"
+    atomic_write_json(report_path, report)
+    if json_output:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        typer.echo(f"status    : evaluated")
+        typer.echo(f"method    : {report.method}")
+        typer.echo(f"job_id    : {report.job_id}")
+        for name in ("psnr", "ssim", "lpips"):
+            record = report.metrics.get(name)
+            value = record.value if record is not None and record.value is not None else "null"
+            typer.echo(f"{name:<9}: {value}")
+        for warning in report.warnings:
+            typer.echo(f"warning   : {warning}")
+        typer.echo(f"report    : {report_path}")
 
 
 @app.command("inspect")
