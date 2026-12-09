@@ -1,0 +1,500 @@
+{
+  "$defs": {
+    "ColmapSummary": {
+      "description": "Summary of COLMAP SfM camera registration results.",
+      "properties": {
+        "executed": {
+          "default": false,
+          "title": "Executed",
+          "type": "boolean"
+        },
+        "succeeded": {
+          "default": false,
+          "title": "Succeeded",
+          "type": "boolean"
+        },
+        "registered_images": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Registered Images",
+          "type": "integer"
+        },
+        "total_images": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Total Images",
+          "type": "integer"
+        },
+        "sparse_points": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sparse Points"
+        },
+        "camera_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Model"
+        },
+        "coordinate_convention": {
+          "default": "opengl_nerfstudio",
+          "title": "Coordinate Convention",
+          "type": "string"
+        },
+        "log_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Log Path"
+        },
+        "error_message": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Error Message"
+        }
+      },
+      "title": "ColmapSummary",
+      "type": "object"
+    },
+    "FrameSelectionStats": {
+      "description": "Transparent accounting of candidate, rejected, and retained frames.",
+      "properties": {
+        "extracted_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Extracted Count",
+          "type": "integer"
+        },
+        "rejected_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Rejected Count",
+          "type": "integer"
+        },
+        "retained_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Retained Count",
+          "type": "integer"
+        },
+        "rejection_reasons": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Rejection Reasons",
+          "type": "object"
+        },
+        "sampling_policy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sampling Policy"
+        },
+        "selected_filenames": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Selected Filenames",
+          "type": "array"
+        }
+      },
+      "title": "FrameSelectionStats",
+      "type": "object"
+    },
+    "ImageEntry": {
+      "description": "Metadata for a single image frame included in a prepared dataset.",
+      "properties": {
+        "relative_path": {
+          "minLength": 1,
+          "title": "Relative Path",
+          "type": "string"
+        },
+        "width": {
+          "minimum": 1,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "minimum": 1,
+          "title": "Height",
+          "type": "integer"
+        },
+        "split": {
+          "default": "unspecified",
+          "enum": [
+            "train",
+            "eval",
+            "test",
+            "unspecified"
+          ],
+          "title": "Split",
+          "type": "string"
+        },
+        "blur_score": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blur Score"
+        },
+        "camera_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Camera Model"
+        },
+        "registered": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Registered"
+        },
+        "sha256": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sha256"
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "title": "Metadata",
+          "type": "object"
+        }
+      },
+      "required": [
+        "relative_path",
+        "width",
+        "height"
+      ],
+      "title": "ImageEntry",
+      "type": "object"
+    },
+    "ValidationReport": {
+      "description": "Result of validating an input video, image directory, or prepared dataset.",
+      "properties": {
+        "schema_version": {
+          "default": "1.0",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        },
+        "dataset_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset Path"
+        },
+        "source_type": {
+          "default": "unknown",
+          "enum": [
+            "video",
+            "images",
+            "prepared_dataset",
+            "unknown"
+          ],
+          "title": "Source Type",
+          "type": "string"
+        },
+        "image_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Image Count",
+          "type": "integer"
+        },
+        "uniform_width": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uniform Width"
+        },
+        "uniform_height": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uniform Height"
+        },
+        "has_poses": {
+          "default": false,
+          "title": "Has Poses",
+          "type": "boolean"
+        },
+        "errors": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Errors",
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Warnings",
+          "type": "array"
+        },
+        "checked_at": {
+          "format": "date-time",
+          "title": "Checked At",
+          "type": "string"
+        },
+        "details": {
+          "additionalProperties": true,
+          "title": "Details",
+          "type": "object"
+        }
+      },
+      "required": [
+        "valid"
+      ],
+      "title": "ValidationReport",
+      "type": "object"
+    }
+  },
+  "description": "Normalized dataset manifest produced by preprocessing and adapters.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "dataset_id": {
+      "minLength": 1,
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "project_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Project Id"
+    },
+    "source_type": {
+      "enum": [
+        "video",
+        "images",
+        "prepared_dataset"
+      ],
+      "title": "Source Type",
+      "type": "string"
+    },
+    "dataset_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dataset Path"
+    },
+    "transforms_path": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Transforms Path"
+    },
+    "coordinate_convention": {
+      "default": "opengl_nerfstudio",
+      "title": "Coordinate Convention",
+      "type": "string"
+    },
+    "ready": {
+      "default": false,
+      "title": "Ready",
+      "type": "boolean"
+    },
+    "image_count": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Image Count",
+      "type": "integer"
+    },
+    "uniform_width": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Uniform Width"
+    },
+    "uniform_height": {
+      "anyOf": [
+        {
+          "minimum": 1,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Uniform Height"
+    },
+    "images": {
+      "items": {
+        "$ref": "#/$defs/ImageEntry"
+      },
+      "title": "Images",
+      "type": "array"
+    },
+    "frame_selection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FrameSelectionStats"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "colmap": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ColmapSummary"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "validation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ValidationReport"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "subset_hash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Subset Hash"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "metadata": {
+      "additionalProperties": true,
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "required": [
+    "dataset_id",
+    "source_type"
+  ],
+  "title": "DatasetManifest",
+  "type": "object"
+}

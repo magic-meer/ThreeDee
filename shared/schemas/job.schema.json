@@ -1,0 +1,80 @@
+{
+  "description": "Versioned job input contract passed from worker/CLI to scene_engine.",
+  "properties": {
+    "schema_version": {
+      "default": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "job_id": {
+      "minLength": 1,
+      "title": "Job Id",
+      "type": "string"
+    },
+    "project_id": {
+      "minLength": 1,
+      "title": "Project Id",
+      "type": "string"
+    },
+    "dataset_id": {
+      "minLength": 1,
+      "title": "Dataset Id",
+      "type": "string"
+    },
+    "method": {
+      "enum": [
+        "nerfacto",
+        "splatfacto",
+        "tiny_nerf",
+        "mock"
+      ],
+      "title": "Method",
+      "type": "string"
+    },
+    "dataset_path": {
+      "minLength": 1,
+      "title": "Dataset Path",
+      "type": "string"
+    },
+    "output_dir": {
+      "minLength": 1,
+      "title": "Output Dir",
+      "type": "string"
+    },
+    "config": {
+      "additionalProperties": true,
+      "title": "Config",
+      "type": "object"
+    },
+    "evaluation_config": {
+      "additionalProperties": true,
+      "title": "Evaluation Config",
+      "type": "object"
+    },
+    "device_policy": {
+      "default": "cpu_development",
+      "enum": [
+        "local_gpu",
+        "external_engine",
+        "cpu_development"
+      ],
+      "title": "Device Policy",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "job_id",
+    "project_id",
+    "dataset_id",
+    "method",
+    "dataset_path",
+    "output_dir"
+  ],
+  "title": "JobSpec",
+  "type": "object"
+}
