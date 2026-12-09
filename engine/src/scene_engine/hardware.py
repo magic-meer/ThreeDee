@@ -85,7 +85,7 @@ def _run_probe(args: list[str], timeout: float = 5.0, allow_nonzero: bool = Fals
 
     if completed.returncode != 0 and not allow_nonzero:
         return None
-    output = (completed.stdout or completed.stderr or "").strip()
+    output = (completed.stdout or "").strip() or (completed.stderr or "").strip()
     return output or None
 
 
@@ -138,7 +138,7 @@ def detect_torch_cuda() -> dict[str, Any]:
     try:
         torch_mod = importlib.import_module("torch")
     except ImportError:
-        return {"installed": False, "cuda_available": False, "version": None}
+        return {"installed": False, "cuda_available": False, "version": None, "cuda_version": None}
 
     cuda_mod = getattr(torch_mod, "cuda", None)
     cuda_available = bool(cuda_mod.is_available()) if cuda_mod is not None else False
@@ -170,6 +170,8 @@ def _probe_tools() -> dict[str, ToolStatus]:
 def inspect_environment(storage_path: str | Path = ".") -> DoctorReport:
     """Collect OS, hardware, PyTorch CUDA, and external CLI availability."""
     resolved_path = Path(storage_path).resolve()
+    while not resolved_path.exists() and resolved_path.parent != resolved_path:
+        resolved_path = resolved_path.parent
     gpus = detect_nvidia_gpus()
     torch_cuda = detect_torch_cuda()
     tools = _probe_tools()
