@@ -11,16 +11,21 @@ from typing import Any
 from pydantic import BaseModel
 
 
-def validate_safe_path(value: str) -> str:
-    """Reject empty paths, null bytes, and '..' path-traversal segments."""
+def validate_safe_path(value: str, *, allow_absolute: bool = True) -> str:
+    """Reject empty paths, null bytes, '..' traversal, and optional rooted paths."""
     if not isinstance(value, str):
         raise ValueError("Path must be a string")
     cleaned = value.strip()
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Path must be non-empty and must not contain null bytes")
     normalized = cleaned.replace("\\", "/")
-    if ".." in PurePosixPath(normalized).parts:
+    parts = [part for part in normalized.split("/") if part]
+    if ".." in parts or ".." in PurePosixPath(normalized).parts:
         raise ValueError(f"Path traversal ('..') is not allowed in {value!r}")
+    if not allow_absolute:
+        is_rooted = normalized.startswith("/") or (len(cleaned) >= 2 and cleaned[1] == ":")
+        if is_rooted:
+            raise ValueError(f"Relative path must not be absolute in {value!r}")
     return cleaned
 
 
@@ -36,7 +41,7 @@ def atomic_write_json(path: Path, payload: BaseModel | dict[str, Any]) -> None:
     if isinstance(payload, BaseModel):
         serialized = payload.model_dump_json(indent=2)
     else:
-        serialized = json.dumps(payload, indent=2)
+        serialized = json.dumps(payload, indent=2, allow_nan=False)
 
     tmp_file: Path | None = None
     try:

@@ -184,3 +184,17 @@ def test_cli_stub_subcommands_exit_cleanly(args: list[str]):
     assert result.exit_code == 0
     payload = json.loads(result.stdout)
     assert payload["status"] == "not_implemented"
+
+
+def test_relative_path_fields_reject_rooted_and_traversal_paths(tmp_path: Path):
+    from scene_engine.contracts.dataset import ImageEntry
+    from scene_engine.contracts.result import Artifact
+
+    for bad in ("/etc/passwd", "C:\\Windows\\system32", "../escape.png"):
+        with pytest.raises(ValidationError):
+            ImageEntry(relative_path=bad, width=10, height=10)
+        with pytest.raises(ValidationError):
+            Artifact(kind="render", relative_path=bad)
+
+    with pytest.raises(ValueError):
+        atomic_write_json(tmp_path / "nan.json", {"bad": float("nan")})

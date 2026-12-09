@@ -38,7 +38,7 @@ class Artifact(BaseModel):
     @field_validator("relative_path")
     @classmethod
     def _reject_path_traversal(cls, value: str) -> str:
-        return validate_safe_path(value)
+        return validate_safe_path(value, allow_absolute=False)
 
 
 class MetricRecord(BaseModel):

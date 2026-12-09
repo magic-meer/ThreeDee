@@ -22,7 +22,7 @@ class ImageEntry(BaseModel):
     width: int = Field(ge=1)
     height: int = Field(ge=1)
     split: ImageSplit = "unspecified"
-    blur_score: float | None = None
+    blur_score: float | None = Field(default=None, allow_inf_nan=False)
     camera_model: str | None = None
     registered: bool | None = None
     sha256: str | None = None
@@ -31,7 +31,7 @@ class ImageEntry(BaseModel):
     @field_validator("relative_path")
     @classmethod
     def _reject_path_traversal(cls, value: str) -> str:
-        return validate_safe_path(value)
+        return validate_safe_path(value, allow_absolute=False)
 
 
 class FrameSelectionStats(BaseModel):
@@ -100,11 +100,17 @@ class DatasetManifest(BaseModel):
     dataset_path: str | None = None
     transforms_path: str | None = None
     coordinate_convention: str = "opengl_nerfstudio"
+    camera_model: str | None = None
     ready: bool = False
+    total_input_frames: int = Field(default=0, ge=0)
+    retained_frames: int = Field(default=0, ge=0)
+    rejected_frames: int = Field(default=0, ge=0)
     image_count: int = Field(default=0, ge=0)
     uniform_width: int | None = Field(default=None, ge=1)
     uniform_height: int | None = Field(default=None, ge=1)
     images: list[ImageEntry] = Field(default_factory=list)
+    train_split: list[str] = Field(default_factory=list)
+    eval_split: list[str] = Field(default_factory=list)
     frame_selection: FrameSelectionStats | None = None
     colmap: ColmapSummary | None = None
     validation: ValidationReport | None = None

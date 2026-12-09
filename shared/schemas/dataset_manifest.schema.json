@@ -391,10 +391,40 @@
       "title": "Coordinate Convention",
       "type": "string"
     },
+    "camera_model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Camera Model"
+    },
     "ready": {
       "default": false,
       "title": "Ready",
       "type": "boolean"
+    },
+    "total_input_frames": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Total Input Frames",
+      "type": "integer"
+    },
+    "retained_frames": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Retained Frames",
+      "type": "integer"
+    },
+    "rejected_frames": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Rejected Frames",
+      "type": "integer"
     },
     "image_count": {
       "default": 0,
@@ -433,6 +463,20 @@
         "$ref": "#/$defs/ImageEntry"
       },
       "title": "Images",
+      "type": "array"
+    },
+    "train_split": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Train Split",
+      "type": "array"
+    },
+    "eval_split": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Eval Split",
       "type": "array"
     },
     "frame_selection": {
