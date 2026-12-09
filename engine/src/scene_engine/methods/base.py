@@ -161,13 +161,16 @@ def run_job(job: JobSpec, callbacks: MethodCallbacks | None = None) -> ResultMan
         else:
             validation_warnings = list(validation.warnings)
             result = method.train(job, callbacks or _NoopCallbacks())
-            evaluation = method.evaluate(job, result)
-            exported_artifacts = method.export(job, result, output_dir)
+            if result.status == "completed":
+                evaluation = method.evaluate(job, result)
+                exported_artifacts = method.export(job, result, output_dir)
 
-            result.artifacts = [*result.artifacts, *exported_artifacts]
-            result.evaluation_report = evaluation
-            result.metrics = {**result.metrics, **evaluation.metrics}
-            result.warnings = list(dict.fromkeys([*validation_warnings, *result.warnings, *evaluation.warnings]))
+                result.artifacts = [*result.artifacts, *exported_artifacts]
+                result.evaluation_report = evaluation
+                result.metrics = {**result.metrics, **evaluation.metrics}
+                result.warnings = list(dict.fromkeys([*validation_warnings, *result.warnings, *evaluation.warnings]))
+            else:
+                result.warnings = list(dict.fromkeys([*validation_warnings, *result.warnings]))
             if result.is_mock is False and job.method == "mock":
                 result.is_mock = True
             if result.started_at is None:
@@ -178,12 +181,15 @@ def run_job(job: JobSpec, callbacks: MethodCallbacks | None = None) -> ResultMan
         message = str(exc) or type(exc).__name__
         exception_details = getattr(exc, "details", None)
         pending = _indicates_pending_gpu_validation(message) or _indicates_pending_gpu_validation(exception_details)
+        failure_details: dict[str, object] = {"error_type": type(exc).__name__}
+        if exception_details is not None:
+            failure_details["exception_details"] = exception_details
         result = _failed_result(
             job,
             started_at,
             code=type(exc).__name__,
             message=message,
-            details={"error_type": type(exc).__name__},
+            details=failure_details,
             pending_gpu_validation=pending,
             traceback_text=traceback.format_exc(),
         )

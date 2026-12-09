@@ -48,6 +48,22 @@ def _print_doctor_human(report: DoctorReport) -> None:
     typer.echo(f"GPU Validation   : {report.gpu_validation_status}")
 
 
+def _print_result_human(result: ResultManifest) -> None:
+    """Render a reconstruction result manifest for interactive terminal use."""
+    typer.echo(f"status    : {result.status}")
+    typer.echo(f"method    : {result.method}")
+    typer.echo(f"is_mock   : {result.is_mock}")
+    typer.echo(f"job_id    : {result.job_id}")
+    typer.echo(f"metrics   : {len(result.metrics)}")
+    typer.echo(f"artifacts : {len(result.artifacts)}")
+    for warning in result.warnings:
+        typer.echo(f"warning   : {warning}")
+    if result.failure is not None:
+        typer.echo(f"failure   : {result.failure.code}: {result.failure.message}")
+        if result.failure.details:
+            typer.echo("details   : " + json.dumps(result.failure.details, indent=2))
+
+
 def _emit_stub_notice(command: str, options: dict[str, Any], json_output: bool) -> None:
     """Emit a clear placeholder notice for subcommands wired in later tasks."""
     payload = {
@@ -191,13 +207,9 @@ def run(
     if json_output:
         typer.echo(result.model_dump_json(indent=2))
     else:
-        typer.echo(f"status    : {result.status}")
-        typer.echo(f"method    : {result.method}")
-        typer.echo(f"is_mock   : {result.is_mock}")
-        typer.echo(f"job_id    : {result.job_id}")
-        typer.echo(f"artifacts : {len(result.artifacts)}")
-        for warning in result.warnings:
-            typer.echo(f"warning   : {warning}")
+        _print_result_human(result)
+    if result.status == "failed":
+        raise typer.Exit(code=1)
 
 
 @app.command("evaluate")
@@ -239,13 +251,4 @@ def inspect(
     if json_output:
         typer.echo(result.model_dump_json(indent=2))
     else:
-        typer.echo(f"status    : {result.status}")
-        typer.echo(f"method    : {result.method}")
-        typer.echo(f"is_mock   : {result.is_mock}")
-        typer.echo(f"job_id    : {result.job_id}")
-        typer.echo(f"metrics   : {len(result.metrics)}")
-        typer.echo(f"artifacts : {len(result.artifacts)}")
-        for warning in result.warnings:
-            typer.echo(f"warning   : {warning}")
-        if result.failure is not None:
-            typer.echo(f"failure   : {result.failure.code}: {result.failure.message}")
+        _print_result_human(result)

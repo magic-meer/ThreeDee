@@ -11,9 +11,10 @@ from typer.testing import CliRunner
 from scene_engine.cli.main import app
 from scene_engine.contracts.dataset import ValidationReport
 from scene_engine.contracts.job import JobSpec
-from scene_engine.contracts.result import ResultManifest
+from scene_engine.contracts.result import FailureInfo, ResultManifest
 from scene_engine.methods.base import get_method, register_method, run_job
 from scene_engine.methods.mock import MockMethod
+from scene_engine.methods import base as methods_base
 
 SYNTHETIC_MOCK_WARNING = "Synthetic mock engine output; not a real reconstruction."
 
@@ -56,20 +57,9 @@ def _restore_mock_method():
 
 
 def test_mock_method_writes_is_mock_manifest_and_artifacts(tmp_path: Path):
-    ds = tmp_path / "ds"
-    ds.mkdir()
-    (ds / "dataset_manifest.json").write_text(json.dumps({
-        "schema_version": "1.0", "dataset_id": "d1", "source_type": "images",
-        "coordinate_convention": "opengl", "camera_model": "OPENCV",
-        "total_input_frames": 2, "retained_frames": 2, "rejected_frames": 0,
-        "images": [], "train_split": ["a.png"], "eval_split": ["b.png"],
-    }))
+    ds = _make_dataset(tmp_path)
     out = tmp_path / "run_mock"
-    job = JobSpec(
-        job_id="j-mock", project_id="p1", dataset_id="d1",
-        method="mock", dataset_path=str(ds), output_dir=str(out),
-        device_policy="cpu_development",
-    )
+    job = _make_job(ds, out)
     result = run_job(job)
     assert result.status == "completed"
     assert result.is_mock is True
@@ -78,9 +68,7 @@ def test_mock_method_writes_is_mock_manifest_and_artifacts(tmp_path: Path):
 
 
 def test_cli_run_mock_and_inspect(tmp_path: Path):
-    ds = tmp_path / "ds"
-    ds.mkdir()
-    (ds / "dataset_manifest.json").write_text('{"schema_version":"1.0","dataset_id":"d1","source_type":"images","coordinate_convention":"opengl","camera_model":"OPENCV","total_input_frames":2,"retained_frames":2,"rejected_frames":0,"images":[],"train_split":["a.png"],"eval_split":["b.png"]}')
+    ds = _make_dataset(tmp_path)
     out = tmp_path / "run_cli"
     runner = CliRunner()
     res = runner.invoke(app, ["run", "--method", "mock", "--data", str(ds), "--output", str(out)])
@@ -233,11 +221,143 @@ def test_run_job_validation_failure_without_pending_marker_is_failed(tmp_path: P
     assert (out / "result_manifest.json").exists()
 
 
-def test_get_method_normalizes_dashes_to_underscores():
+def _failed_train_method(failure: FailureInfo, calls: list[str] | None = None):
+    class FailedTrainMethod:
+        name = "mock"
+
+        def validate(self, job, env):
+            if calls is not None:
+                calls.append("validate")
+            return ValidationReport(valid=True)
+
+        def train(self, job, callbacks):
+            if calls is not None:
+                calls.append("train")
+            return ResultManifest(
+                job_id=job.job_id,
+                method="mock",
+                status="failed",
+                is_mock=True,
+                failure=failure,
+            )
+
+        def evaluate(self, job, result):
+            if calls is not None:
+                calls.append("evaluate")
+            raise AssertionError("evaluate must not run when train did not complete")
+
+        def export(self, job, result, output_dir):
+            if calls is not None:
+                calls.append("export")
+            raise AssertionError("export must not run when train did not complete")
+
+    return FailedTrainMethod
+
+
+def test_run_job_skips_evaluate_and_export_when_train_returns_failed(tmp_path: Path):
+    ds = _make_dataset(tmp_path)
+    out = tmp_path / "run_train_failed"
+    calls: list[str] = []
+    failure = FailureInfo(code="TRAINING_FAILED", message="training failed", details={"step": 3})
+    register_method("mock", _failed_train_method(failure, calls))
+    try:
+        result = run_job(_make_job(ds, out, job_id="j-train-failed"))
+    finally:
+        _restore_mock_method()
+
+    assert result.status == "failed"
+    assert result.failure is not None
+    assert result.failure.code == "TRAINING_FAILED"
+    assert calls == ["validate", "train"]
+    persisted = ResultManifest.model_validate_json((out / "result_manifest.json").read_text(encoding="utf-8"))
+    assert persisted.status == "failed"
+    assert persisted.failure is not None
+    assert persisted.failure.code == "TRAINING_FAILED"
+
+
+def test_cli_run_failed_exits_1_and_prints_failure_details(tmp_path: Path):
+    ds = _make_dataset(tmp_path)
+    out = tmp_path / "run_cli_failed"
+    failure = FailureInfo(code="NO_GPU", message="CUDA GPU unavailable", details={"reason": "no_cuda"})
+    register_method("mock", _failed_train_method(failure))
+    try:
+        runner = CliRunner()
+        res = runner.invoke(app, ["run", "--method", "mock", "--data", str(ds), "--output", str(out)])
+    finally:
+        _restore_mock_method()
+
+    assert res.exit_code == 1
+    assert "NO_GPU" in res.output
+    assert "CUDA GPU unavailable" in res.output
+    assert "no_cuda" in res.output
+
+
+def test_method_callbacks_receive_indeterminate_progress_and_logs(tmp_path: Path):
+    ds = _make_dataset(tmp_path)
+    out = tmp_path / "run_callbacks"
+
+    class RecordingCallbacks:
+        def __init__(self):
+            self.progress = []
+            self.logs = []
+
+        def on_progress(self, event):
+            self.progress.append(event)
+
+        def on_log(self, line):
+            self.logs.append(line)
+
+    _restore_mock_method()
+    callbacks = RecordingCallbacks()
+    result = run_job(_make_job(ds, out, job_id="j-callbacks"), callbacks)
+
+    assert result.status == "completed"
+    assert callbacks.logs
+    assert callbacks.progress
+    assert callbacks.progress[0].indeterminate is True
+
+
+def test_run_job_includes_structured_exception_details(tmp_path: Path):
+    ds = _make_dataset(tmp_path)
+    out = tmp_path / "run_exception_details"
+    exception_details = {"reason": "cuda_error", "step": 3, "device": "cpu"}
+
+    class DetailedError(RuntimeError):
+        def __init__(self, message: str, details: dict[str, object]):
+            super().__init__(message)
+            self.details = details
+
+    class FailingMethod:
+        name = "mock"
+
+        def validate(self, job, env):
+            return ValidationReport(valid=True)
+
+        def train(self, job, callbacks):
+            raise DetailedError("training failed", exception_details)
+
+        def evaluate(self, job, result):
+            raise AssertionError("unreachable")
+
+        def export(self, job, result, output_dir):
+            raise AssertionError("unreachable")
+
+    register_method("mock", FailingMethod)
+    try:
+        result = run_job(_make_job(ds, out, job_id="j-exception-details"))
+    finally:
+        _restore_mock_method()
+
+    assert result.status == "failed"
+    assert result.failure is not None
+    assert result.failure.details["exception_details"] == exception_details
+
+
+def test_get_method_normalizes_dashes_to_underscores(monkeypatch):
     class AliasMethod(MockMethod):
         name = "alias_method"
 
-    register_method("alias_method", AliasMethod)
+    monkeypatch.setitem(methods_base._METHOD_REGISTRY, "alias_method", AliasMethod)
     resolved = get_method("alias-method")
     assert isinstance(resolved, AliasMethod)
     assert get_method("alias_method").name == "alias_method"
