@@ -14,11 +14,14 @@ This file is the recovery point for interrupted work. Update it in every pull re
 
 ## Verified on this machine
 
-```
-uv run --project engine --python 3.11.15 --offline pytest -v
+```powershell
+# Engine tests must run from engine/ so pytest uses engine/pyproject.toml
+Push-Location engine
+uv run --python 3.11.15 --offline pytest -q
+Pop-Location
 # engine/tests: 53 passed, 1 skipped (Tiny NeRF needs the torch extra)
 
-.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -q
 # backend/tests: 23 passed
 ```
 
@@ -47,12 +50,14 @@ needed — Python ships the `sqlite3` module (3.49.1 here).
 
 ```powershell
 # App tests
-.\.venv\Scripts\python.exe -m pytest -v
+.\.venv\Scripts\python.exe -m pytest -q
 
-# Engine baseline (must stay green; engine is untouched by Phase 2)
-uv run --project engine --python 3.11.15 --offline pytest -v
+# Engine baseline (run from engine/ to use engine/pyproject.toml testpaths)
+Push-Location engine
+uv run --python 3.11.15 --offline pytest -q
+Pop-Location
 
-# Engine doctor
+# Engine doctor (from repository root)
 uv run --project engine --python 3.11.15 --offline scene-engine doctor --json
 ```
 
