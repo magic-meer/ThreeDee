@@ -23,3 +23,11 @@
 - **Context:** The primary development machine uses an AMD Ryzen 5 7430U with AMD Barcelo integrated graphics and has no NVIDIA CUDA GPU. Full Nerfacto and Splatfacto training is impractical on CPU-only hardware.
 - **Decision:** `scene_engine.hardware.inspect_environment()` probes NVIDIA GPUs (`nvidia-smi` via `shell=False`) and PyTorch CUDA availability. It sets `recommended_profile = "local_gpu"` and `gpu_validation_status = "ready"` **only** when both an NVIDIA GPU and CUDA-enabled PyTorch are present; otherwise it sets `recommended_profile = "cpu_development"` and `gpu_validation_status = "PENDING_GPU_VALIDATION"`. Full GPU workloads require a `local_gpu` machine or an explicit `external_engine` target rather than silent CPU fallback.
 - **Consequences:** Local development, dataset validation, preprocessing, contracts, and unit tests run cleanly on CPU, while GPU readiness is explicitly tracked and enforced before claiming Nerfacto/Splatfacto integration complete.
+
+## Decision 004: Phase 1.5 GPU Validation in a Separate Kaggle Environment
+
+- **Date:** 2026-12-10
+- **Status:** Accepted
+- **Context:** The development laptop has no NVIDIA GPU. Kaggle provides 2x Tesla T4 with a different Python/CUDA/Nerfstudio stack than the CPU development environment.
+- **Decision:** GPU dependencies live under a separate `kaggle/` installation path with their own pinned manifest. `engine/uv.lock`, `engine/.venv` and the CPU torch index remain untouched. GPU integration tests live in `engine/tests_gpu/` behind a `gpu` marker, outside the default CPU test suite, and fail (never skip) when run without CUDA. Physical GPU indices are distinguished from process-visible indices (`CUDA_VISIBLE_DEVICES`).
+- **Consequences:** Real GPU validation is reproducible on Kaggle without destabilizing the CPU environment; unverified GPU paths stay explicitly `PENDING_GPU_VALIDATION` until executed.
