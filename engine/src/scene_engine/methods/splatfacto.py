@@ -6,7 +6,7 @@ from pathlib import Path
 
 from scene_engine.contracts import Artifact, JobSpec, ResultManifest
 from scene_engine.methods.base import register_method
-from scene_engine.methods.nerfacto import NerfactoMethod, _NoopCallbacks, _artifact, _find_config, _relative, _run_process
+from scene_engine.methods.nerfacto import NerfactoMethod, _NoopCallbacks, _artifact, _cuda_device_env, _find_config, _relative, _run_process
 
 
 class SplatfactoMethod(NerfactoMethod):
@@ -34,7 +34,7 @@ class SplatfactoMethod(NerfactoMethod):
         export_dir.mkdir(parents=True, exist_ok=True)
         command = ["ns-export", "gaussian-splat", "--load-config", str(config_path), "--output-dir", str(export_dir)]
 
-        ok, output = _run_process(command, _NoopCallbacks(), stage="export")
+        ok, output = _run_process(command, _NoopCallbacks(), stage="export", env=_cuda_device_env(job))
         if not ok:
             raise RuntimeError(f"ns-export gaussian-splat failed; no PLY artifact registered: {output.strip()}")
         plys = sorted(target_dir.rglob("*.ply"), key=lambda item: str(item))

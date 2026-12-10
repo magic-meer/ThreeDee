@@ -193,6 +193,17 @@ def _cuda_device(job: JobSpec, env: DoctorReport) -> int | None:
     return value
 
 
+def _cuda_device_env(job: JobSpec) -> dict[str, str] | None:
+    value = dict(job.config or {}).get("cuda_device")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"cuda_device must be an integer physical GPU index >= 0; got {value!r}")
+    if value < 0:
+        raise ValueError(f"cuda_device must be >= 0; got {value!r}")
+    return {"CUDA_VISIBLE_DEVICES": str(value)}
+
+
 def _run_process(
     command: list[str],
     callbacks: MethodCallbacks,
@@ -306,7 +317,7 @@ class NerfactoMethod:
             callbacks.on_log(message)
             return _failed_result(job, started_at, message, code=PENDING_GPU_VALIDATION, pending=True)
 
-        process_env = {"CUDA_VISIBLE_DEVICES": str(cuda_device)} if cuda_device is not None else None
+        process_env = _cuda_device_env(job)
 
         _progress(callbacks, stage="train", message=f"Starting {self.name}", indeterminate=True)
         command = self.build_train_command(job)
@@ -369,6 +380,7 @@ class NerfactoMethod:
                     "physical_gpu_index": cuda_device,
                     "visible_device_index": 0 if cuda_device is not None else None,
                     "peak_gpu_memory_bytes": peak_gpu_memory_bytes,
+                    "peak_gpu_memory_bytes_note": "Per-GPU aggregate memory (may include other processes); sampled max can miss short spikes.",
                 },
             ),
             warnings=[] if checkpoint_path is not None else ["No checkpoint artifact was found after successful Nerfstudio exit; checkpoint_path remains unmeasured."],
@@ -399,7 +411,7 @@ class NerfactoMethod:
             command = ["ns-eval", "--load-config", str(config_path), "--output-path", str(eval_output)]
             if callbacks is None:
                 callbacks = _NoopCallbacks()
-            ok, output = _run_process(command, callbacks, stage="eval")
+            ok, output = _run_process(command, callbacks, stage="eval", env=_cuda_device_env(job))
             if not ok:
                 warnings.append(f"ns-eval failed; metrics remain unmeasured: {output.strip()}")
             else:

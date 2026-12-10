@@ -9,7 +9,7 @@ import pytest
 from scene_engine.evaluation.gpu_monitor import GpuMemorySampler, parse_nvidia_smi_memory
 from scene_engine.hardware import DoctorReport, GpuInfo, ToolStatus
 from scene_engine.methods.nerfacto import NerfactoMethod, _run_process
-from scene_engine.contracts import JobSpec
+from scene_engine.contracts import JobSpec, ResultManifest
 
 
 def test_parse_nvidia_smi_memory_converts_mib_and_drops_invalid_lines_individually():
@@ -280,3 +280,71 @@ def test_adapter_sampling_failures_do_not_crash_training(tmp_path: Path, monkeyp
     assert result.status == "completed"
     assert result.training_summary is not None
     assert result.training_summary.extra["peak_gpu_memory_bytes"] is None
+
+
+def test_cuda_device_env_propagates_to_eval_and_export(tmp_path: Path, monkeypatch):
+    job = _job(tmp_path, {"cuda_device": 1})
+    output_dir = tmp_path / "out"
+    output_dir.mkdir()
+    (output_dir / "config.yml").write_text("x", encoding="utf-8")
+
+    eval_captured = {}
+
+    def fake_eval_run(command, callbacks, *, stage, timeout=3600, env=None):
+        eval_captured["command"] = list(command)
+        eval_captured["command_before"] = list(command)
+        eval_captured["env"] = env
+        eval_captured["shell"] = False
+        return True, ""
+
+    monkeypatch.setattr("scene_engine.methods.nerfacto._run_process", fake_eval_run)
+    result = ResultManifest(job_id=job.job_id, method=job.method, status="completed")
+    NerfactoMethod()._evaluate_local(job, result, _Callbacks())
+    assert eval_captured["env"] == {"CUDA_VISIBLE_DEVICES": "1"}
+    assert eval_captured["command"] == eval_captured["command_before"]
+    assert eval_captured["command"][0] == "ns-eval"
+
+    from scene_engine.methods.splatfacto import SplatfactoMethod
+
+    export_captured = {}
+
+    def fake_export_run(command, callbacks, *, stage, timeout=3600, env=None):
+        export_captured["command"] = list(command)
+        export_captured["command_before"] = list(command)
+        export_captured["env"] = env
+        export_captured["shell"] = False
+        ply = output_dir / "export" / "splat.ply"
+        ply.parent.mkdir(parents=True, exist_ok=True)
+        ply.write_bytes(b"ply")
+        return True, ""
+
+    monkeypatch.setattr("scene_engine.methods.splatfacto._run_process", fake_export_run)
+    exported = SplatfactoMethod().export(job, result, output_dir)
+    assert export_captured["env"] == {"CUDA_VISIBLE_DEVICES": "1"}
+    assert export_captured["command"] == export_captured["command_before"]
+    assert export_captured["command"][:2] == ["ns-export", "gaussian-splat"]
+    assert any(artifact.kind == "gaussian_ply" for artifact in exported)
+
+
+def test_double_start_is_noop_and_does_not_leak_thread(monkeypatch):
+    sampler = GpuMemorySampler(interval_seconds=60)
+    monkeypatch.setattr(sampler, "_sample_once", lambda: {})
+    sampler.start()
+    first_thread = sampler._thread
+    assert first_thread is not None
+    sampler.start()
+    assert sampler._thread is first_thread
+    sampler.stop()
+    assert sampler._thread is None
+    assert not first_thread.is_alive()
+    sampler.start(); sampler.stop()
+
+
+def test_peak_memory_manifest_note_documents_aggregate_and_sampled_scope(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr("scene_engine.methods.nerfacto.inspect_environment", lambda: _gpu_env(1))
+    monkeypatch.setattr("scene_engine.methods.nerfacto.GpuMemorySampler", lambda: type("S", (), {"start": lambda self: None, "stop": lambda self: {}})())
+    monkeypatch.setattr("scene_engine.methods.nerfacto._run_process", lambda *args, **kwargs: (True, ""))
+    result = NerfactoMethod().train(_job(tmp_path), _Callbacks())
+    assert result.training_summary is not None
+    note = result.training_summary.extra["peak_gpu_memory_bytes_note"]
+    assert isinstance(note, str) and "aggregate" in note and "other processes" in note and "short spikes" in note

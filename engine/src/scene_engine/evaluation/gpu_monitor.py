@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import subprocess
 import threading
+
 MIB_TO_BYTES = 1024**2
 
 
@@ -94,6 +95,8 @@ class GpuMemorySampler:
                     continue
                 if isinstance(raw_index, bool) or isinstance(raw_value, bool) or physical_index < 0 or value < 0:
                     continue
+                if physical_index != raw_index or value != raw_value:
+                    continue
                 previous = self._peaks.get(physical_index)
                 if previous is None or value > previous:
                     self._peaks[physical_index] = value
@@ -110,6 +113,8 @@ class GpuMemorySampler:
             self._stop_event.wait(self.interval_seconds)
 
     def start(self) -> None:
+        if self._started:
+            return
         self._stop_event.clear()
         with self._lock:
             self._peaks = {}
