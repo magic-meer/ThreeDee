@@ -7,9 +7,9 @@ This file is the recovery point for interrupted work. Update it in every pull re
 | Item | Value |
 |---|---|
 | Milestone | Phase 2 — application |
-| Branch | `feat/phase2-core-config` (PR 1) |
-| Last completed | PR 1: backend core config, safe storage paths, logging, engine resolver |
-| Next task | PR 2: DB session, models, Alembic migration (`feat/phase2-db`) |
+| Branch | `feat/phase2-db` (PR 2), stacked on `feat/phase2-core-config` (PR 1) |
+| Last completed | PR 2: SQLAlchemy models, SQLite pragmas/session, Alembic `0001` schema |
+| Next task | PR 3: FastAPI application skeleton (`/health`, error envelope, TestClient) |
 | Engine status | Phase 1 complete; real GPU runs still `PENDING_GPU_VALIDATION` |
 
 ## Verified on this machine
@@ -22,7 +22,11 @@ Pop-Location
 # engine/tests: 53 passed, 1 skipped (Tiny NeRF needs the torch extra)
 
 .\.venv\Scripts\python.exe -m pytest -q
-# backend/tests: 23 passed
+# backend/tests: 30 passed
+
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe check
+# 0001 (head); "No new upgrade operations detected."
 ```
 
 Engine doctor on this host: `os=Windows`, `cpu_cores=4`, no NVIDIA GPU,
@@ -45,6 +49,13 @@ needed — Python ships the `sqlite3` module (3.49.1 here).
 - **Engine resolver:** tries `ENGINE_EXECUTABLE`, then `engine/.venv/Scripts/scene-engine.exe`,
   `.venv/Scripts/scene-engine`, `.venv/bin/scene-engine`, then `uv run --project engine`
   (honoring `ENGINE_PYTHON`). Set `ENGINE_PYTHON=3.11.15` in `.env` on this host.
+- **Database:** SQLite metadata only. `DATABASE_URL` defaults to
+  `sqlite:///./storage/scene_reconstruction.db` and relative SQLite paths are anchored to
+  the repo root. The engine enables `foreign_keys=ON`, WAL, `synchronous=NORMAL`, and a
+  30s busy timeout on every connection. Timestamps are written as UTC (SQLite returns
+  them naive on read).
+- **Schema head:** `0001`. Applied with `.\.venv\Scripts\alembic.exe upgrade head`;
+  parity enforced by `alembic check` and `test_migration_matches_models`.
 
 ## Commands
 
@@ -59,7 +70,18 @@ Pop-Location
 
 # Engine doctor (from repository root)
 uv run --project engine --python 3.11.15 --offline scene-engine doctor --json
+
+# Database: apply schema / verify parity
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe check
 ```
+
+## Branch stack
+
+`feat/phase2-core-config` → `feat/phase2-db` → (next) `feat/phase2-api`. Push and merge
+in order; when a stack sits on an unmerged branch, open the later PR against its parent
+branch and retarget to `main` after the parent merges. Push access is currently blocked,
+so patch files under `%TEMP%\opencode\ThreeDee-pr<N>` are the fallback.
 
 ## Working agreement
 
