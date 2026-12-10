@@ -7,7 +7,7 @@ Local-first 3D scene reconstruction platform comparing **NeRF** (Nerfstudio `ner
 | Phase | Status | Summary |
 |-------|--------|---------|
 | Phase 1 — Engine foundation | Done | `engine/` standalone Python 3.11 package, hardware/GPU readiness tiers, CLI, CPU tests, layer isolation enforced. |
-| Phase 1.5 — GPU validation | In progress (blocked on tiny-cuda-nn build) | Kaggle T4 x2 environment scaffolding works; probe **PASSED** for torch/nerfstudio/gsplat/colmap/ffmpeg. `tiny-cuda-nn` source build **FAILED** on Kaggle (nvcc CUDA 13.0 vs torch compiled for CUDA 12.1 mismatch). |
+| Phase 1.5 — GPU validation | In progress (blocked on upstream tiny-cuda-nn build) | Kaggle T4 x2 environment scaffolding works; probe **PASSED** for torch/nerfstudio/gsplat/colmap/ffmpeg. `tiny-cuda-nn` source build **BLOCKED upstream**: torch 2.13+ headers need C++20, but tiny-cuda-nn master hardcodes `-std=c++17` (not fixable in `setup_gpu_env.py`). Nerfacto falls back to slow native MLP without tinycudann; splatfacto/gsplat unaffected. Fix: torch now matches nvcc (cu130 index → torch 2.14.1+cu130, CUDA 13.0), Python 3.11 pinned for GPU venv. |
 
 Full-scale `nerfacto`/`splatfacto` GPU training is **not yet validated**. Unverified GPU paths stay explicitly `PENDING_GPU_VALIDATION` until real Kaggle/CUDA evidence is returned. The CPU-only dev machine cannot run full Nerfacto/Splatfacto training.
 
@@ -58,8 +58,9 @@ Or run the thin driver `kaggle/phase1_5.ipynb`.
 - Process-visible vs physical GPU indices are distinguished (`CUDA_VISIBLE_DEVICES` handling)
 
 ### What is blocked
-- `tiny-cuda-nn` source build fails: Kaggle's `nvcc` is CUDA 13.0 while the installed torch wheel was compiled for CUDA 12.1 → `RuntimeError: The detected CUDA version (13.0) mismatches the version that was used to compile PyTorch (12.1)`.
-- Fix path: select the torch CUDA wheel index to match `nvcc` (torch built for CUDA 13.x) before pinning, then rebuild tiny-cuda-nn. See `kaggle/requirements-gpu.txt` and `kaggle/setup_gpu_env.py` for the exact mechanism.
+- `tiny-cuda-nn` source build is **upstream-blocked**: torch 2.13+ headers need C++20, but tiny-cuda-nn master hardcodes `-std=c++17` (`error: C++20 or later compatible compiler is required to use PyTorch`). This is an upstream tiny-cuda-nn limitation (NVlabs has not migrated setup.py/CMakeLists to C++20), **not** fixable in `kaggle/setup_gpu_env.py`.
+- Fix path already applied: `setup_gpu_env.py` now derives the torch index from detected nvcc (nvcc 13.0 → `cu130` index) and ignores a contradicting `PYTORCH_CUDA_INDEX_URL` override with a warning; `requirements-gpu.txt` uses valid PEP 440 `torch>=2.13,<2.16` (resolves to torch 2.14.1+cu130, CUDA 13.0 matching nvcc 13.0); Python 3.11 pinned for the GPU venv via `SCENE_ENGINE_GPU_PYTHON`. The prior CUDA-version-mismatch `RuntimeError` is resolved.
+- Nerfacto falls back to a slow native MLP without tinycudann (still functional); splatfacto/gsplat are unaffected and fully usable. See `kaggle/README.md` for exact Kaggle install commands.
 
 ### Evidence to return
 Return logs + `kaggle/kaggle_environment.json` + `kaggle/gpu_probe_manifest.json`. Failed/unavailable items are evidence, not silent success. Do not return checkpoints, datasets, large PLY files, or renders; keep them on Kaggle/local disk.

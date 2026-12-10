@@ -25,7 +25,7 @@ TINYCUDANN_GIT_REQUIREMENT = "git+https://github.com/NVlabs/tiny-cuda-nn/#subdir
 TINYCUDANN_CONSTRAINT = TINYCUDANN_GIT_REQUIREMENT
 T4_TARGET = "Tesla T4 (sm75); verify torch+CUDA runtime + Nerfstudio + gsplat on Kaggle before pinning"
 REEXEC_ENV = "SCENE_ENGINE_KAGGLE_REEXEC"
-DEFAULT_PYTHON = os.environ.get("SCENE_ENGINE_GPU_PYTHON", "")  # empty => use current interpreter
+DEFAULT_PYTHON = os.environ.get("SCENE_ENGINE_GPU_PYTHON", "python3.11")  # probe-validated Python 3.11 unless overridden
 
 def _nvcc_cuda_version() -> str | None:
     nvcc = shutil.which("nvcc")
