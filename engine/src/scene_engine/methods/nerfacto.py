@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -13,7 +14,8 @@ from typing import Any
 
 from scene_engine.contracts import Artifact, EvaluationReport, JobSpec, MetricRecord, ResultManifest, ValidationReport
 from scene_engine.contracts.result import TrainingSummary
-from scene_engine.hardware import DoctorReport
+from scene_engine.evaluation.gpu_monitor import GpuMemorySampler
+from scene_engine.hardware import DoctorReport, inspect_environment
 from scene_engine.methods.base import (
     PENDING_GPU_VALIDATION,
     MethodCallbacks,
@@ -173,7 +175,32 @@ def _load_eval_metrics(path: Path) -> dict[str, float]:
         return {}
 
 
-def _run_process(command: list[str], callbacks: MethodCallbacks, *, stage: str, timeout: int = 3600) -> tuple[bool, str]:
+def _cuda_device(job: JobSpec, env: DoctorReport) -> int | None:
+    config = dict(job.config or {})
+    value = config.get("cuda_device")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"cuda_device must be an integer physical GPU index >= 0; got {value!r}")
+    if value < 0:
+        raise ValueError(f"cuda_device must be >= 0; got {value!r}")
+    detected_count = len(env.gpus)
+    if value >= detected_count:
+        raise ValueError(
+            f"cuda_device={value} out of range; detected count={detected_count}; valid physical GPU indices="
+            + (f"0..{detected_count - 1}" if detected_count else "none")
+        )
+    return value
+
+
+def _run_process(
+    command: list[str],
+    callbacks: MethodCallbacks,
+    *,
+    stage: str,
+    timeout: int = 3600,
+    env: dict[str, str] | None = None,
+) -> tuple[bool, str]:
     if shutil.which(command[0]) is None:
         return False, f"Required external tool {command[0]!r} was not found on PATH. Install it or configure external_engine."
     callbacks.on_log("$ " + " ".join(command))
@@ -185,6 +212,7 @@ def _run_process(command: list[str], callbacks: MethodCallbacks, *, stage: str, 
             capture_output=True,
             text=True,
             timeout=timeout,
+            env={**os.environ, **(env or {})},
         )
     except FileNotFoundError:
         return False, f"Required external tool {command[0]!r} was not found on PATH. Install it or configure external_engine."
@@ -271,13 +299,42 @@ class NerfactoMethod:
             _progress(callbacks, stage="train", message=f"Dispatching {self.name} to configured external_engine", indeterminate=True)
             return run_external_job(job, _external_config(job))
 
-        if not has_local_cuda_gpu_from_env():
+        env = inspect_environment()
+        cuda_device = _cuda_device(job, env)
+        if not has_local_cuda_gpu(env):
             message = f"{PENDING_GPU_VALIDATION}: no local NVIDIA CUDA GPU or configured external_engine; refusing {self.name} CPU fallback."
             callbacks.on_log(message)
             return _failed_result(job, started_at, message, code=PENDING_GPU_VALIDATION, pending=True)
 
+        process_env = {"CUDA_VISIBLE_DEVICES": str(cuda_device)} if cuda_device is not None else None
+
         _progress(callbacks, stage="train", message=f"Starting {self.name}", indeterminate=True)
-        ok, output = _run_process(self.build_train_command(job), callbacks, stage="train")
+        command = self.build_train_command(job)
+        sampler: GpuMemorySampler | None = None
+        try:
+            sampler = GpuMemorySampler()
+            sampler.start()
+        except Exception:
+            sampler = None
+        try:
+            ok, output = _run_process(command, callbacks, stage="train", env=process_env)
+        finally:
+            peaks: dict[int, int] = {}
+            if sampler is not None:
+                try:
+                    sampled = sampler.stop()
+                    if isinstance(sampled, dict):
+                        peaks = sampled
+                except Exception:
+                    peaks = {}
+
+        peak_gpu_memory_bytes: int | None = None
+        if peaks:
+            if cuda_device is not None and cuda_device in peaks:
+                peak_gpu_memory_bytes = peaks[cuda_device]
+            else:
+                peak_gpu_memory_bytes = max(peaks.values())
+
         if not ok:
             message = output or f"{self.name} training failed"
             pending = PENDING_GPU_VALIDATION in message
@@ -305,7 +362,14 @@ class NerfactoMethod:
                 finished_at=finished_at,
                 duration_seconds=(finished_at - started_at).total_seconds(),
                 checkpoint_path=checkpoint_relative,
-                extra={"trainer": "nerfstudio", "method": self.train_method, "shell": False},
+                extra={
+                    "trainer": "nerfstudio",
+                    "method": self.train_method,
+                    "shell": False,
+                    "physical_gpu_index": cuda_device,
+                    "visible_device_index": 0 if cuda_device is not None else None,
+                    "peak_gpu_memory_bytes": peak_gpu_memory_bytes,
+                },
             ),
             warnings=[] if checkpoint_path is not None else ["No checkpoint artifact was found after successful Nerfstudio exit; checkpoint_path remains unmeasured."],
         )
