@@ -288,11 +288,8 @@ def _reexec_into_venv_if_needed() -> list[Failure]:
         uv = _ensure_uv()
         venv_python = VENV_DIR / "Scripts" / "python.exe" if os.name == "nt" else VENV_DIR / "bin" / "python"
         if not venv_python.is_file():
-            cmd = [uv, "venv", str(VENV_DIR)]
-            # Optional: honor explicit python request; otherwise use current interpreter.
-            py = os.environ.get("SCENE_ENGINE_GPU_PYTHON")
-            if py:
-                cmd = [uv, "venv", "--python", py, str(VENV_DIR)]
+            py = os.environ.get("SCENE_ENGINE_GPU_PYTHON") or DEFAULT_PYTHON
+            cmd = [uv, "venv", "--python", py, str(VENV_DIR)]
             _run(cmd, timeout=300)
         if not venv_python.is_file():
             raise RuntimeError(f"venv python not found at {venv_python}")
