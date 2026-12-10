@@ -11,7 +11,7 @@ from backend.app.api import api_router
 from backend.app.api.errors import register_exception_handlers
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import configure_logging
-from backend.app.db import build_engine
+from backend.app.db import build_engine, make_session_factory
 
 SERVICE_TITLE = "3D Scene Reconstruction API"
 SERVICE_VERSION = "0.1.0"
@@ -22,6 +22,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Own the database engine for the process lifetime."""
     engine = build_engine(app.state.settings)
     app.state.db_engine = engine
+    app.state.db_session_factory = make_session_factory(engine)
     try:
         yield
     finally:

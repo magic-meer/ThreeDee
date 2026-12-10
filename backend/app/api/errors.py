@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.core.logging import get_logger
 from backend.app.core.paths import UnsafePathError
+from backend.app.services.projects import ProjectNotFoundError
 
 logger = get_logger(__name__)
 
@@ -99,6 +100,18 @@ async def unsafe_path_exception_handler(request: Request, exc: UnsafePathError) 
     return error_response(400, "unsafe_path", str(exc))
 
 
+async def project_not_found_handler(
+    request: Request, exc: ProjectNotFoundError
+) -> JSONResponse:
+    """Return 404 when a requested project does not exist."""
+    return error_response(
+        404,
+        "not_found",
+        "Project not found.",
+        details=[{"project_id": exc.project_id}],
+    )
+
+
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Log unexpected failures without leaking internals to the client."""
     logger.error("Unhandled API error", exc_info=exc)
@@ -110,4 +123,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(UnsafePathError, unsafe_path_exception_handler)
+    app.add_exception_handler(ProjectNotFoundError, project_not_found_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
