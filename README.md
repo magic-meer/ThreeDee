@@ -2,7 +2,16 @@
 
 Local-first 3D scene reconstruction platform comparing **NeRF** (Nerfstudio `nerfacto`) and **3D Gaussian Splatting** (Nerfstudio `splatfacto` / `gsplat`), alongside an educational from-scratch **Tiny NeRF** implementation in PyTorch.
 
-## Architecture Isolation
+## Current progress (phase 1.5 — GPU validation)
+
+| Phase | Status | Summary |
+|-------|--------|---------|
+| Phase 1 — Engine foundation | Done | `engine/` standalone Python 3.11 package, hardware/GPU readiness tiers, CLI, CPU tests, layer isolation enforced. |
+| Phase 1.5 — GPU validation | In progress (blocked on tiny-cuda-nn build) | Kaggle T4 x2 environment scaffolding works; probe **PASSED** for torch/nerfstudio/gsplat/colmap/ffmpeg. `tiny-cuda-nn` source build **FAILED** on Kaggle (nvcc CUDA 13.0 vs torch compiled for CUDA 12.1 mismatch). |
+
+Full-scale `nerfacto`/`splatfacto` GPU training is **not yet validated**. Unverified GPU paths stay explicitly `PENDING_GPU_VALIDATION` until real Kaggle/CUDA evidence is returned. The CPU-only dev machine cannot run full Nerfacto/Splatfacto training.
+
+## Architecture isolation
 
 The repository keeps strict boundaries between layers:
 
@@ -11,14 +20,12 @@ The repository keeps strict boundaries between layers:
 - `scripts/check_environment.py`: Standard-library-only environment diagnostic checking host Python, `engine/.venv` Python 3.11 isolation, and external tools (`uv`, `ffmpeg`, `colmap`, `nvidia-smi`, `ns-train`).
 - `storage/` & `datasets/`: Local filesystem storage outside version control.
 
-## Current Hardware & Validation Profile
+## Current hardware & validation profile
 
 This development workstation has no NVIDIA CUDA GPU (see [docs/environment.md](docs/environment.md)). The engine detects hardware automatically and defaults to:
 
 - `recommended_profile = "cpu_development"`
 - `gpu_validation_status = "PENDING_GPU_VALIDATION"`
-
-Full-scale `nerfacto` and `splatfacto` GPU runs are deferred until validated on a CUDA-capable machine or configured `external_engine` target.
 
 ## Quick Start (Engine)
 
@@ -32,5 +39,29 @@ uv sync --project engine --extra dev
 # 3. Run engine tests
 uv run --project engine pytest -v
 ```
+
+## Phase 1.5 Kaggle GPU validation (`kaggle/`)
+
+Real GPU validation runs on Kaggle (2x Tesla T4) in a separate `.venv-gpu` environment — the CPU `engine/.venv` is never touched.
+
+```bash
+# On Kaggle (GPU T4 x2, internet enabled, repo root as cwd):
+python kaggle/setup_gpu_env.py
+.venv-gpu/bin/python kaggle/probe_gpu.py
+```
+
+Or run the thin driver `kaggle/phase1_5.ipynb`.
+
+### What works (probe PASSED, `kaggle/gpu_probe_manifest.json`)
+- 2x Tesla T4 (15 GiB each), Python 3.11.17, torch `2.15.0+cu132` (CUDA runtime 13.2), real CUDA tensor operation
+- Nerfstudio `1.1.5`, gsplat `1.4.0`, COLMAP `3.9.1`, FFmpeg `6.1.1`
+- Process-visible vs physical GPU indices are distinguished (`CUDA_VISIBLE_DEVICES` handling)
+
+### What is blocked
+- `tiny-cuda-nn` source build fails: Kaggle's `nvcc` is CUDA 13.0 while the installed torch wheel was compiled for CUDA 12.1 → `RuntimeError: The detected CUDA version (13.0) mismatches the version that was used to compile PyTorch (12.1)`.
+- Fix path: select the torch CUDA wheel index to match `nvcc` (torch built for CUDA 13.x) before pinning, then rebuild tiny-cuda-nn. See `kaggle/requirements-gpu.txt` and `kaggle/setup_gpu_env.py` for the exact mechanism.
+
+### Evidence to return
+Return logs + `kaggle/kaggle_environment.json` + `kaggle/gpu_probe_manifest.json`. Failed/unavailable items are evidence, not silent success. Do not return checkpoints, datasets, large PLY files, or renders; keep them on Kaggle/local disk.
 
 See [docs/decisions.md](docs/decisions.md) for architecture decisions and [docs/3d_scene_reconstruction_project_spec.md](docs/3d_scene_reconstruction_project_spec.md) for the full project specification.
