@@ -23,14 +23,42 @@ NERFSTUDIO_CONSTRAINT = "nerfstudio"
 GSPLAT_CONSTRAINT = "gsplat"
 TINYCUDANN_GIT_REQUIREMENT = "git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch"
 TINYCUDANN_CONSTRAINT = TINYCUDANN_GIT_REQUIREMENT
-PYTORCH_CUDA_INDEX_URL = os.environ.get("PYTORCH_CUDA_INDEX_URL", "https://download.pytorch.org/whl/cu121")
 T4_TARGET = "Tesla T4 (sm75); verify torch+CUDA runtime + Nerfstudio + gsplat on Kaggle before pinning"
-REEXEC_ENV = "SCENE_ENGINE_KAGGLE_311_REEXEC"
+REEXEC_ENV = "SCENE_ENGINE_KAGGLE_REEXEC"
+DEFAULT_PYTHON = os.environ.get("SCENE_ENGINE_GPU_PYTHON", "")  # empty => use current interpreter
+
+def _nvcc_cuda_version() -> str | None:
+    nvcc = shutil.which("nvcc")
+    if not nvcc:
+        return None
+    try:
+        r = subprocess.run([nvcc, "--version"], shell=False, check=False, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = (r.stdout or "") + "\n" + (r.stderr or "")
+    m = re.search(r"release\s+(\d+)\.(\d+)", out)
+    return f"{m.group(1)}.{m.group(2)}" if m else None
+
+def _pytorch_index_for_nvcc() -> str:
+    # Explicit override wins.
+    forced = os.environ.get("PYTORCH_CUDA_INDEX_URL")
+    if forced:
+        return forced
+    ver = _nvcc_cuda_version()
+    if ver:
+        major, minor = ver.split(".")
+        tag = f"cu{major}{minor}"  # e.g. 13.0 -> cu130, 12.1 -> cu121
+        return f"https://download.pytorch.org/whl/{tag}"
+    # No nvcc visible; fall back to cu121 (common) but do not lie.
+    return "https://download.pytorch.org/whl/cu121"
+
+PYTORCH_CUDA_INDEX_URL = _pytorch_index_for_nvcc()
 
 Failure = tuple[str, str]
 
 
 def python_is_311(version_info: tuple[int, int, int] | object | None = None) -> bool:
+    # Kept for backward compat with old manifests; no longer enforced.
     info = sys.version_info if version_info is None else version_info
     try:
         major = int(info[0])  # type: ignore[index]
@@ -232,23 +260,37 @@ def _ensure_uv() -> str:
     return uv
 
 
-def _reexec_in_311_if_needed() -> list[Failure]:
-    if python_is_311():
+def _in_venv() -> bool:
+    try:
+        return Path(sys.prefix).resolve() == VENV_DIR.resolve()
+    except OSError:
+        return False
+
+
+def _reexec_into_venv_if_needed() -> list[Failure]:
+    if _in_venv():
         return []
     if os.environ.get(REEXEC_ENV):
-        return [("python-3.11", f"re-exec requested but interpreter is {platform.python_version()}")]
+        return [("python-venv", f"re-exec requested but interpreter is {sys.executable} ({platform.python_version()})")]
     try:
         uv = _ensure_uv()
-        _run([uv, "venv", "--python", "3.11", str(VENV_DIR)], timeout=300)
         venv_python = VENV_DIR / "Scripts" / "python.exe" if os.name == "nt" else VENV_DIR / "bin" / "python"
         if not venv_python.is_file():
-            raise RuntimeError(f"uv venv did not create {venv_python}")
-        print(f"python-3.11: created {VENV_DIR}; re-executing inside 3.11")
+            cmd = [uv, "venv", str(VENV_DIR)]
+            # Optional: honor explicit python request; otherwise use current interpreter.
+            py = os.environ.get("SCENE_ENGINE_GPU_PYTHON")
+            if py:
+                cmd = [uv, "venv", "--python", py, str(VENV_DIR)]
+            _run(cmd, timeout=300)
+        if not venv_python.is_file():
+            raise RuntimeError(f"venv python not found at {venv_python}")
+        print(f"python-venv: using {VENV_DIR} (python {platform.python_version()}); re-executing inside venv")
         os.environ[REEXEC_ENV] = "1"
         os.execv(str(venv_python), [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]])
     except Exception as exc:
-        error = _print_failed("python-3.11", exc)
-        return [("python-3.11", error)]
+        error = _print_failed("python-venv", exc)
+        return [("python-venv", error)]
+    return []
 
 
 def _apt_get_install(package: str, required_tool: str) -> None:
@@ -315,6 +357,8 @@ def collect_versions() -> dict[str, object]:
         "python": platform.python_version(),
         "torch": torch_version,
         "cuda_runtime": cuda_runtime,
+        "nvcc_version": _nvcc_cuda_version(),
+        "pytorch_index": PYTORCH_CUDA_INDEX_URL,
         "nerfstudio": _package_version("nerfstudio"),
         "gsplat": _package_version("gsplat"),
         "tinycudann": tinycudann,
@@ -323,21 +367,49 @@ def collect_versions() -> dict[str, object]:
     }
 
 
+def _torch_req_matches_index(torch_requirement: str, index_url: str) -> bool:
+    # If requirement pins a local CUDA tag like +cu121, only keep it when the index matches.
+    m = re.search(r"\+cu(\d+)", torch_requirement)
+    if not m:
+        return True
+    wanted = m.group(1)
+    idx = re.search(r"/cu(\d+)", index_url)
+    if not idx:
+        return True
+    return wanted == idx.group(1)
+
+
+def _installed_torch_matches_index(index_url: str) -> bool:
+    v = _package_version("torch")
+    if not v:
+        return False
+    m = re.search(r"\+cu(\d+)", v)
+    idx = re.search(r"/cu(\d+)", index_url)
+    if not m or not idx:
+        return True  # can't prove mismatch
+    return m.group(1) == idx.group(1)
+
+
 def main() -> int:
     failures: list[Failure] = []
-    early_failures = _reexec_in_311_if_needed()
+    early_failures = _reexec_into_venv_if_needed()
     failures.extend(early_failures)
-    if not python_is_311() and not early_failures:
-        failures.append(("python-3.11", f"interpreter is {platform.python_version()}"))
+    print(f"torch index: {PYTORCH_CUDA_INDEX_URL} (nvcc={_nvcc_cuda_version()!r}, python={platform.python_version()})")
 
     requirements = _requirements_lines()
     torch_requirement = _requirement_for(requirements, {"torch"}, TORCH_CONSTRAINT)
+    if not _torch_req_matches_index(torch_requirement, PYTORCH_CUDA_INDEX_URL):
+        print(f"torch-cuda: dropping pinned requirement {torch_requirement!r} because it does not match index {PYTORCH_CUDA_INDEX_URL}")
+        torch_requirement = TORCH_CONSTRAINT
     required_torch_version = _pinned_torch_version(torch_requirement)
 
     def torch_cuda_matches_requirements() -> bool:
         if not _torch_cuda_wheel_installed():
             return False
         if required_torch_version and _package_version("torch") != required_torch_version:
+            return False
+        # When no exact pin, at least require the CUDA wheel tag to match the selected index.
+        if not required_torch_version and not _installed_torch_matches_index(PYTORCH_CUDA_INDEX_URL):
             return False
         return True
 

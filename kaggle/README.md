@@ -11,35 +11,29 @@ Reproducible CPU-safe scaffolding for real GPU validation. It does **not** train
 
 ```bash
 python kaggle/setup_gpu_env.py
-python kaggle/probe_gpu.py
+.venv-gpu/bin/python kaggle/probe_gpu.py
 ```
 
 Or run `kaggle/phase1_5.ipynb`, which calls those scripts with argument lists (`shell=False`) and prints artifact paths.
 
-If Kaggle Python is not 3.11.x, `setup_gpu_env.py` creates `.venv-gpu` with:
+`setup_gpu_env.py` creates/reuses `.venv-gpu` and re-executes itself inside it (set `SCENE_ENGINE_GPU_PYTHON` to force a specific python; otherwise the current python is used). It installs a CUDA-enabled torch wheel for Tesla T4 (**sm75**), not CPU torch. The torch CUDA wheel index is selected to match the detected `nvcc` version (e.g. nvcc 13.0 -> `cu130`); override with `PYTORCH_CUDA_INDEX_URL`. **The CUDA runtime/wheel combination must be proven by `probe_gpu.py` on Kaggle before pinning.**
 
-```bash
-uv venv --python 3.11 .venv-gpu
-```
-
-It re-executes itself inside `.venv-gpu`. It installs a CUDA-enabled torch wheel for Tesla T4 (**sm75**), not CPU torch. The torch CUDA wheel variant is selected by `PYTORCH_CUDA_INDEX_URL`; no torch version is pinned in advance. Default public index template: `https://download.pytorch.org/whl/cu121`; **the CUDA runtime/wheel combination must be proven by `probe_gpu.py` on Kaggle before pinning**. Kaggle driver CUDA capability does not by itself prove torch CUDA runtime compatibility.
-
-Installation order is intentional: **torch CUDA first, then Nerfstudio, gsplat, tiny-cuda-nn**. `requirements-gpu.txt` pins only evidence-verified versions: `torch==2.5.1+cu121`, `nerfstudio==1.1.5`, `gsplat==1.4.0`. The exact pin evidence is recorded in `kaggle/kaggle_environment.json` / `kaggle/gpu_probe_manifest.json`; torch `2.5.1+cu121` came from the first successful T4 run, and Nerfstudio/gsplat versions had `PASSED`. **`tiny-cuda-nn` remains unpinned until it builds + probes.** `CUDA_HOME` + `TORCH_CUDA_ARCH_LIST=7.5` target T4. `tinycudann` / `tiny-cuda-nn` availability and any tiny-cuda-nn / gsplat build issues are recorded honestly.
+Installation order is intentional: **torch CUDA first, then Nerfstudio, gsplat, tiny-cuda-nn**. `requirements-gpu.txt` pins probe-verified `nerfstudio`/`gsplat` versions; torch is selected by nvcc-matched index and then constrained to the exact installed version for the rest of the run (prevents drift). **`tiny-cuda-nn` remains unpinned until it builds + probes.** `CUDA_HOME` + `TORCH_CUDA_ARCH_LIST=7.5` target T4. Build/install failures are recorded honestly (no silent fallback).
 
 ### tiny-cuda-nn source build
 
-`setup_gpu_env.py` does **not** install a package named `tinycudann` from PyPI. For tiny-cuda-nn it runs, in order:
+`setup_gpu_env.py` does **not** install a package named `tinycudann` from PyPI. For tiny-cuda-nn it runs, in order (argv lists, `shell=False`):
 
-1. `pip install ninja` (using the active `uv pip` / `pip` runner with `shell=False`).
-2. `pip install git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch`, as an argument list.
+1. `pip install ninja setuptools<81 wheel` (build deps; `setuptools<81` keeps `pkg_resources` for the legacy backend).
+2. `pip install --no-build-isolation git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch` (constrained to the captured torch version).
 
-Build environment: `CUDA_HOME` is used when set; otherwise it is detected from `nvcc` (`nvcc` in `<CUDA_HOME>/bin`; e.g. `/usr/local/cuda`); `TORCH_CUDA_ARCH_LIST=7.5` targets Tesla T4 sm75. Both `CUDA_HOME` + `TORCH_CUDA_ARCH_LIST` are passed through the subprocess `env` dict merged over `os.environ`; no shell command string is constructed. If `nvcc`, CUDA headers, compiler, CUDA/PyTorch compatibility, or another build requirement is missing, setup reports `FAILED tinycudann: <exact error>` including subprocess output and returns nonzero after attempting other components. No silent fallback.
+Build env: `CUDA_HOME` from env or detected from `nvcc`; `TORCH_CUDA_ARCH_LIST=7.5` (T4/sm75). If nvcc/CUDA headers/compiler are missing or torch CUDA != nvcc CUDA, the build fails and setup reports `FAILED tinycudann: <exact error>` (nonzero after attempting other components). No silent fallback.
 
-Installed distribution metadata is checked under **`tinycudann`** or **`tiny-cuda-nn`**. A verified `tiny-cuda-nn` requirement/pin in `requirements-gpu.txt` can replace the unpinned Git source; bare `tinycudann` is not treated as a valid PyPI package.
+Installed distribution metadata is checked under **`tinycudann`** or **`tiny-cuda-nn`**.
 
 System tools are installed only when missing: `ffmpeg`, `colmap`, using `apt-get` argument lists with `shell=False` (`sudo` only when not root). `apt` calls in a notebook are not needed for `setup_gpu_env.py`. Idempotent re-runs check versions/components first and print `already installed`. Everything is attempted before a non-zero exit; each failure is printed as `FAILED <component>: <exact error>`.
 
-On re-execution into Python 3.11, use `.venv-gpu/bin/python kaggle/probe_gpu.py` if `python` still points to Kaggle's system interpreter. The included notebook selects `.venv-gpu/bin/python` automatically.
+After setup, run the probe with `.venv-gpu/bin/python kaggle/probe_gpu.py` (the notebook selects `.venv-gpu/bin/python` automatically).
 
 ## Setup outputs
 

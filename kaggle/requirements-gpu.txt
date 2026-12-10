@@ -1,10 +1,14 @@
-# Verified Kaggle T4 evidence; no versions are invented.
-# `kaggle/kaggle_environment.json` first successful T4 run recorded torch 2.5.1+cu121;
-# setup installs it from the cu121 PyTorch index and pins that exact version across every later install.
-torch==2.5.1+cu121
-# `kaggle/gpu_probe_manifest.json` returned `nerfstudio` PASSED at version 1.1.5.
+# Kaggle GPU requirements. setup_gpu_env.py selects the PyTorch CUDA wheel index to match
+# the detected nvcc (override with PYTORCH_CUDA_INDEX_URL). Do not hard-pin a +cuXXX torch
+# tag that conflicts with Kaggle's nvcc, or tiny-cuda-nn will fail to build.
+#
+# Evidence (Kaggle 2xT4, 2026-12-10, probe PASSED inside .venv-gpu): python 3.11.17,
+# torch 2.15.0+cu132 (CUDA runtime 13.2), nerfstudio 1.1.5, gsplat 1.4.0, real CUDA op,
+# COLMAP 3.9.1, FFmpeg 6.1.1. A 2.5.1+cu121 torch also imported but tiny-cuda-nn build
+# failed because nvcc was 13.0 (torch CUDA mismatch) — torch must match nvcc.
+torch
+# Probe-passed versions (Kaggle T4, 2026-12-10).
 nerfstudio==1.1.5
-# `kaggle/gpu_probe_manifest.json` returned `gsplat` PASSED at version 1.4.0.
 gsplat==1.4.0
-# `tiny-cuda-nn` remains UNPINNED until it builds + probes successfully; setup uses verified Git source.
+# tiny-cuda-nn UNPINNED until a successful Kaggle build+import; installed from git source.
 # tiny-cuda-nn
