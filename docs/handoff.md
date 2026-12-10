@@ -7,9 +7,9 @@ This file is the recovery point for interrupted work. Update it in every pull re
 | Item | Value |
 |---|---|
 | Milestone | Phase 2 — application |
-| Branch | `feat/phase2-api` (PR 3), stacked on `feat/phase2-db` (PR 2) -> `feat/phase2-core-config` (PR 1); every PR targets `main` |
-| Last completed | PR 3: FastAPI app factory, `/api/v1/health` with database probe, JSON error envelope |
-| Next task | PR 4: project CRUD endpoints (`/api/v1/projects`) over SQLite metadata |
+| Branch | `feat/phase2-projects` (PR 4), stacked on `feat/phase2-api` (PR 3) -> `feat/phase2-db` (PR 2) -> `feat/phase2-core-config` (PR 1); every PR targets `main` |
+| Last completed | PR 4: project CRUD endpoints, project service layer, request-scoped DB sessions |
+| Next task | PR 5: dataset creation, upload, validation, and manifest endpoints |
 | Engine status | Phase 1 complete; real GPU runs still `PENDING_GPU_VALIDATION` |
 
 ## Verified on this machine
@@ -22,7 +22,7 @@ Pop-Location
 # engine/tests: 53 passed, 1 skipped (Tiny NeRF needs the torch extra)
 
 .\.venv\Scripts\python.exe -m pytest -q
-# backend/tests: 38 passed
+# backend/tests: 47 passed
 
 .\.venv\Scripts\alembic.exe upgrade head
 .\.venv\Scripts\alembic.exe check
@@ -30,6 +30,7 @@ Pop-Location
 
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --port 8010
 # GET /api/v1/health -> {"status":"ok",...,"checks":{"api":"ok","database":"ok"}}
+# Project smoke: POST 201, GET 200, PATCH 200, DELETE 204, GET-after-delete 404
 ```
 
 Engine doctor on this host: `os=Windows`, `cpu_cores=4`, no NVIDIA GPU,
@@ -64,6 +65,11 @@ needed — Python ships the `sqlite3` module (3.49.1 here).
   engine in its lifespan and disposes it on shutdown; `/api/v1/health` returns `503` with
   `status=degraded` when the `SELECT 1` probe fails. Start it with
   `.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload`.
+- **Projects API:** `/api/v1/projects` supports list/create/get/patch/delete over SQLite
+  metadata. Names are trimmed and limited to 200 characters; `PATCH` accepts partial
+  changes and `{"description": null}` clears the description. DELETE removes metadata only
+  and relies on foreign-key cascades for datasets, runs, artifacts, metrics, and
+  comparisons; deleting project files is deferred to a later storage-cleanup task.
 
 ## Commands
 
@@ -89,11 +95,12 @@ uv run --project engine --python 3.11.15 --offline scene-engine doctor --json
 
 ## Branch stack
 
-`feat/phase2-core-config` (PR 1) -> `feat/phase2-db` (PR 2) -> `feat/phase2-api` (PR 3).
-Every PR targets `magic-meer:main` directly. Until a parent PR merges, GitHub's three-dot
-diff also shows the parent commits; once the parent merges, the child PR collapses to its
-own changes - no retarget, rebase, or force-push needed. Merge in order. Push branches to
-the `fork` remote (`Muhammad-Ali006:ThreeDee`); direct pushes to `origin` return HTTP 403.
+`feat/phase2-core-config` (PR 1) -> `feat/phase2-db` (PR 2) -> `feat/phase2-api` (PR 3)
+-> `feat/phase2-projects` (PR 4). Every PR targets `magic-meer:main` directly. Until a
+parent PR merges, GitHub's three-dot diff also shows the parent commits; once the parent
+merges, the child PR collapses to its own changes - no retarget, rebase, or force-push
+needed. Merge in order. Push branches to the `fork` remote (`Muhammad-Ali006:ThreeDee`);
+direct pushes to `origin` return HTTP 403.
 
 ## Working agreement
 
