@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+VENV_DIR = REPO_ROOT / ".venv-gpu"
 PROBE_OUTPUT = Path(os.environ.get("SCENE_ENGINE_GPU_PROBE_OUTPUT", REPO_ROOT / "kaggle" / "gpu_probe_manifest.json"))
 
 PASSED = "PASSED"
@@ -379,6 +380,21 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
         raise
 
 
+def _interpreter_hint() -> str | None:
+    try:
+        venv_root = VENV_DIR.expanduser().resolve()
+        executable = Path(sys.executable).expanduser().resolve()
+    except OSError:
+        return None
+    if not venv_root.is_dir() or executable.is_relative_to(venv_root):
+        return None
+    return (
+        "`.venv-gpu` exists; rerun `.venv-gpu/bin/python kaggle/probe_gpu.py` from repo root "
+        "(Windows: `.venv-gpu\\Scripts\\python.exe kaggle/probe_gpu.py`); "
+        f"current interpreter is {sys.executable}."
+    )
+
+
 def run_probe() -> dict[str, Any]:
     nvidia_item, physical_indices = _nvidia_smi_item()
     device_item, process_visible_count = _device_enumeration_item()
@@ -420,6 +436,9 @@ def run_probe() -> dict[str, Any]:
         "documentation": PHYSICAL_VS_VISIBLE_DOC,
         "no_fabricated_values": "Unknown values are null; statuses FAILED/UNAVAILABLE include exact errors; no fake CUDA or rasterization output.",
     }
+    interpreter_hint = _interpreter_hint()
+    if interpreter_hint:
+        report["interpreter_hint"] = interpreter_hint
     return report
 
 
@@ -437,8 +456,13 @@ def main() -> int:
             "documentation": PHYSICAL_VS_VISIBLE_DOC,
             "error": _exact_error(exc),
         }
+        interpreter_hint = _interpreter_hint()
+        if interpreter_hint:
+            report["interpreter_hint"] = interpreter_hint
     rendered = json.dumps(report, indent=2, allow_nan=False)
     print(rendered)
+    if report.get("interpreter_hint"):
+        print(str(report["interpreter_hint"]), file=sys.stderr)
     try:
         _atomic_write_json(PROBE_OUTPUT, report)
         print(f"probe_manifest_json: {PROBE_OUTPUT}", file=sys.stderr)

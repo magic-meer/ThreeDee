@@ -21,7 +21,8 @@ OUTPUT_PATH = REPO_ROOT / "kaggle_environment.json"
 TORCH_CONSTRAINT = "torch"
 NERFSTUDIO_CONSTRAINT = "nerfstudio"
 GSPLAT_CONSTRAINT = "gsplat"
-TINYCUDANN_CONSTRAINT = "tinycudann"
+TINYCUDANN_GIT_REQUIREMENT = "git+https://github.com/NVlabs/tiny-cuda-nn/#subdirectory=bindings/torch"
+TINYCUDANN_CONSTRAINT = TINYCUDANN_GIT_REQUIREMENT
 PYTORCH_CUDA_INDEX_URL = os.environ.get("PYTORCH_CUDA_INDEX_URL", "https://download.pytorch.org/whl/cu121")
 T4_TARGET = "Tesla T4 (sm75); verify torch+CUDA runtime + Nerfstudio + gsplat on Kaggle before pinning"
 REEXEC_ENV = "SCENE_ENGINE_KAGGLE_311_REEXEC"
@@ -124,7 +125,7 @@ def _requirement_for(requirements: list[str], names: set[str], default: str) -> 
     return default
 
 
-def _pip_install(requirements: list[str], *, index_url: str | None = None, timeout: int = 3600) -> None:
+def _pip_install(requirements: list[str], *, index_url: str | None = None, timeout: int = 3600, env: dict[str, str] | None = None) -> None:
     if not requirements:
         return
     uv = shutil.which("uv")
@@ -134,7 +135,30 @@ def _pip_install(requirements: list[str], *, index_url: str | None = None, timeo
         command = [sys.executable, "-m", "pip", "install", *requirements]
     if index_url:
         command.extend(["--index-url", index_url])
-    _run(command, timeout=timeout)
+    _run(command, timeout=timeout, env=env)
+
+
+def _detect_cuda_home() -> str | None:
+    configured = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
+    if configured:
+        return configured
+    nvcc = shutil.which("nvcc")
+    if not nvcc:
+        return None
+    nvcc_path = Path(nvcc).expanduser().resolve()
+    return str(nvcc_path.parent.parent)
+
+
+def _install_tinycudann(requirements: list[str]) -> None:
+    _pip_install(["ninja"], timeout=300)
+    requirement = _requirement_for(requirements, {"tiny-cuda-nn", "tinycudann"}, TINYCUDANN_GIT_REQUIREMENT)
+    if _requirement_name(requirement) == "tinycudann":
+        requirement = TINYCUDANN_GIT_REQUIREMENT
+    build_env = {"TORCH_CUDA_ARCH_LIST": "7.5"}
+    cuda_home = _detect_cuda_home()
+    if cuda_home:
+        build_env["CUDA_HOME"] = cuda_home
+    _pip_install([requirement], timeout=1200, env=build_env)
 
 
 def _attempt(component: str, check: Callable[[], bool], install: Callable[[], None], failures: list[Failure]) -> None:
@@ -273,7 +297,7 @@ def main() -> int:
     _attempt("torch-cuda", _torch_cuda_wheel_installed, lambda: _pip_install([_requirement_for(requirements, {"torch"}, TORCH_CONSTRAINT)], index_url=PYTORCH_CUDA_INDEX_URL), failures)
     _attempt("nerfstudio", lambda: _package_version("nerfstudio") is not None, lambda: _pip_install([_requirement_for(requirements, {"nerfstudio"}, NERFSTUDIO_CONSTRAINT)]), failures)
     _attempt("gsplat", lambda: _package_version("gsplat") is not None, lambda: _pip_install([_requirement_for(requirements, {"gsplat"}, GSPLAT_CONSTRAINT)]), failures)
-    _attempt("tinycudann", lambda: _package_version("tinycudann") is not None or _package_version("tiny-cuda-nn") is not None, lambda: _pip_install([_requirement_for(requirements, {"tinycudann", "tiny-cuda-nn"}, TINYCUDANN_CONSTRAINT)]), failures)
+    _attempt("tinycudann", lambda: _package_version("tinycudann") is not None or _package_version("tiny-cuda-nn") is not None, lambda: _install_tinycudann(requirements), failures)
     _attempt("ffmpeg", lambda: shutil.which("ffmpeg") is not None, lambda: _apt_get_install("ffmpeg", "ffmpeg"), failures)
     _attempt("colmap", lambda: shutil.which("colmap") is not None, lambda: _apt_get_install("colmap", "colmap"), failures)
 

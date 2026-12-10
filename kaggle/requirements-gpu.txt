@@ -3,9 +3,9 @@
 # Candidate distributions (intentionally no version specifiers):
 # nerfstudio
 # gsplat
-# tinycudann
+# tiny-cuda-nn (setup installs source if no verified pin is provided)
 # torch
 # Optional, only if required by the verified Nerfstudio/gsplat combination:
 # ninja
 # Verified Kaggle commands should install a CUDA-enabled torch build first,
-# then nerfstudio + gsplat + tinycudann; see setup_gpu_env.py ordering.
+# then nerfstudio + gsplat + tiny-cuda-nn; see setup_gpu_env.py ordering.
