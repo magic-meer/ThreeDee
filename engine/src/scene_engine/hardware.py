@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib
+import importlib.metadata
+import re
 import os
 import platform
 import shutil
@@ -46,6 +48,12 @@ class GpuInfo(BaseModel):
     name: str
     memory_total: str | None = None
     driver_version: str | None = None
+    index: int | None = None
+
+    @property
+    def memory_total_bytes(self) -> int | None:
+        """Total physical memory in bytes when a known unit can be parsed exactly."""
+        return _parse_memory_total_bytes(self.memory_total)
 
 
 class DoctorReport(BaseModel):
@@ -62,6 +70,53 @@ class DoctorReport(BaseModel):
     tools: dict[str, ToolStatus]
     recommended_profile: Literal["local_gpu", "cpu_development"]
     gpu_validation_status: Literal["ready", "PENDING_GPU_VALIDATION"]
+    torch_version: str | None = None
+    cuda_runtime_version: str | None = None
+    nerfstudio_version: str | None = None
+    gsplat_version: str | None = None
+
+    @property
+    def gpu_readiness(self) -> Literal["cpu_only", "cuda_available_deps_missing", "gpu_ready"]:
+        if not self.gpus or not bool(self.torch_cuda.get("cuda_available")):
+            return "cpu_only"
+        if self.recommended_profile == "local_gpu" and self.gpu_validation_status == "ready":
+            return "gpu_ready"
+        return "cuda_available_deps_missing"
+
+
+_MEMORY_UNIT_MULTIPLIERS: dict[str, int] = {
+    "": 1,
+    "b": 1,
+    "kib": 1024,
+    "mib": 1024**2,
+    "gib": 1024**3,
+    "tib": 1024**4,
+    "kb": 1000,
+    "mb": 1000**2,
+    "gb": 1000**3,
+    "tb": 1000**4,
+}
+_MEMORY_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]*)\s*$")
+
+
+def _parse_memory_total_bytes(value: str | None) -> int | None:
+    if value is None or not isinstance(value, str):
+        return None
+    match = _MEMORY_RE.fullmatch(value)
+    if not match:
+        return None
+    number_text, unit = match.groups()
+    multiplier = _MEMORY_UNIT_MULTIPLIERS.get(unit.lower())
+    if multiplier is None:
+        return None
+    try:
+        number = float(number_text)
+    except ValueError:
+        return None
+    result = number * multiplier
+    if result < 0 or result != int(result):
+        return None
+    return int(result)
 
 
 def which_tool(name: str) -> str | None:
@@ -102,6 +157,10 @@ def _probe_tool_version(name: str, path: str) -> str | None:
     return None
 
 
+def _none_if_blank(value: str | None) -> str | None:
+    return value if value else None
+
+
 def detect_nvidia_gpus() -> list[GpuInfo]:
     """Query local NVIDIA GPUs using nvidia-smi with shell=False."""
     nvidia_smi = which_tool("nvidia-smi")
@@ -111,7 +170,7 @@ def detect_nvidia_gpus() -> list[GpuInfo]:
     output = _run_probe(
         [
             nvidia_smi,
-            "--query-gpu=name,memory.total,driver_version",
+            "--query-gpu=index,name,memory.total,driver_version",
             "--format=csv,noheader",
         ]
     )
@@ -121,15 +180,25 @@ def detect_nvidia_gpus() -> list[GpuInfo]:
     gpus: list[GpuInfo] = []
     for line in output.splitlines():
         parts = [part.strip() for part in line.split(",")]
-        if not parts or not parts[0]:
+        if not parts or not any(parts):
             continue
-        gpus.append(
-            GpuInfo(
-                name=parts[0],
-                memory_total=parts[1] if len(parts) > 1 and parts[1] else None,
-                driver_version=parts[2] if len(parts) > 2 and parts[2] else None,
-            )
-        )
+        if len(parts) >= 4:
+            index_value = parts[0]
+            name_idx, memory_idx, driver_idx = 1, 2, 3
+            index = int(index_value) if index_value.isdigit() else None
+        elif len(parts) == 3:
+            name_idx, memory_idx, driver_idx = 0, 1, 2
+            index = None
+        elif len(parts) == 2:
+            name_idx, memory_idx, driver_idx = 0, 1, 2
+            index = None
+        else:
+            name_idx, memory_idx, driver_idx = 0, 1, 2
+            index = None
+        name = parts[name_idx] if name_idx < len(parts) else ""
+        memory_total = _none_if_blank(parts[memory_idx]) if memory_idx < len(parts) else None
+        driver_version = _none_if_blank(parts[driver_idx]) if driver_idx < len(parts) else None
+        gpus.append(GpuInfo(index=index, name=name, memory_total=memory_total, driver_version=driver_version))
     return gpus
 
 
@@ -149,6 +218,15 @@ def detect_torch_cuda() -> dict[str, Any]:
         "version": getattr(torch_mod, "__version__", None),
         "cuda_version": getattr(version_mod, "cuda", None),
     }
+
+
+def detect_package_version(name: str) -> str | None:
+    """Return installed distribution version metadata without importing the package."""
+    try:
+        version = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    return version if version else None
 
 
 def _probe_tools() -> dict[str, ToolStatus]:
@@ -176,12 +254,19 @@ def inspect_environment(storage_path: str | Path = ".") -> DoctorReport:
     torch_cuda = detect_torch_cuda()
     tools = _probe_tools()
 
-    gpu_ready = bool(gpus) and bool(torch_cuda.get("cuda_available"))
+    ns_train_available = bool(tools.get("ns-train") and tools["ns-train"].available)
+    ns_eval_available = bool(tools.get("ns-eval") and tools["ns-eval"].available)
+    gpu_ready = bool(gpus) and bool(torch_cuda.get("cuda_available")) and ns_train_available and ns_eval_available
     recommended_profile: Literal["local_gpu", "cpu_development"] = (
         "local_gpu" if gpu_ready else "cpu_development"
     )
     gpu_validation_status: Literal["ready", "PENDING_GPU_VALIDATION"] = (
         "ready" if gpu_ready else "PENDING_GPU_VALIDATION"
+    )
+
+    torch_version = torch_cuda.get("version") if isinstance(torch_cuda.get("version"), str) and torch_cuda.get("version") else None
+    cuda_runtime_version = (
+        torch_cuda.get("cuda_version") if isinstance(torch_cuda.get("cuda_version"), str) and torch_cuda.get("cuda_version") else None
     )
 
     return DoctorReport(
@@ -196,4 +281,8 @@ def inspect_environment(storage_path: str | Path = ".") -> DoctorReport:
         tools=tools,
         recommended_profile=recommended_profile,
         gpu_validation_status=gpu_validation_status,
+        torch_version=torch_version,
+        cuda_runtime_version=cuda_runtime_version,
+        nerfstudio_version=detect_package_version("nerfstudio"),
+        gsplat_version=detect_package_version("gsplat"),
     )

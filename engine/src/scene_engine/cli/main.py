@@ -49,6 +49,7 @@ def _print_doctor_human(report: DoctorReport) -> None:
             typer.echo(f"  - {name:<15}: missing")
     typer.echo(f"Profile          : {report.recommended_profile}")
     typer.echo(f"GPU Validation   : {report.gpu_validation_status}")
+    typer.echo(f"gpu_readiness    : {report.gpu_readiness}")
 
 
 def _print_validation_human(report: ValidationReport) -> None:
