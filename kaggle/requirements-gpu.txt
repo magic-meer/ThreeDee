@@ -1,11 +1,10 @@
-# TEMPLATE ONLY - no versions are pinned until Kaggle probe evidence exists.
-# Add verified pins (or VCS/commit constraints) only after a real T4 probe passes.
-# Candidate distributions (intentionally no version specifiers):
-# nerfstudio
-# gsplat
-# tiny-cuda-nn (setup installs source if no verified pin is provided)
-# torch
-# Optional, only if required by the verified Nerfstudio/gsplat combination:
-# ninja
-# Verified Kaggle commands should install a CUDA-enabled torch build first,
-# then nerfstudio + gsplat + tiny-cuda-nn; see setup_gpu_env.py ordering.
+# Verified Kaggle T4 evidence; no versions are invented.
+# `kaggle/kaggle_environment.json` first successful T4 run recorded torch 2.5.1+cu121;
+# setup installs it from the cu121 PyTorch index and pins that exact version across every later install.
+torch==2.5.1+cu121
+# `kaggle/gpu_probe_manifest.json` returned `nerfstudio` PASSED at version 1.1.5.
+nerfstudio==1.1.5
+# `kaggle/gpu_probe_manifest.json` returned `gsplat` PASSED at version 1.4.0.
+gsplat==1.4.0
+# `tiny-cuda-nn` remains UNPINNED until it builds + probes successfully; setup uses verified Git source.
+# tiny-cuda-nn

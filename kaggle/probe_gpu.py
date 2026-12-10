@@ -383,15 +383,25 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 def _interpreter_hint() -> str | None:
     try:
         venv_root = VENV_DIR.expanduser().resolve()
-        executable = Path(sys.executable).expanduser().resolve()
+        executable = Path(sys.executable).expanduser()
+        executable_invocation = executable.absolute()
+        executable_resolved = executable.resolve()
     except OSError:
         return None
-    if not venv_root.is_dir() or executable.is_relative_to(venv_root):
+    if not venv_root.is_dir():
+        return None
+    if executable_invocation.is_relative_to(venv_root) or executable_resolved.is_relative_to(venv_root):
+        return None
+    try:
+        sys_prefix = Path(sys.prefix).expanduser().resolve()
+    except OSError:
+        sys_prefix = None
+    if sys_prefix is not None and sys_prefix.is_relative_to(venv_root):
         return None
     return (
         "`.venv-gpu` exists; rerun `.venv-gpu/bin/python kaggle/probe_gpu.py` from repo root "
         "(Windows: `.venv-gpu\\Scripts\\python.exe kaggle/probe_gpu.py`); "
-        f"current interpreter is {sys.executable}."
+        f"current interpreter is {executable_resolved}."
     )
 
 

@@ -24,7 +24,7 @@ uv venv --python 3.11 .venv-gpu
 
 It re-executes itself inside `.venv-gpu`. It installs a CUDA-enabled torch wheel for Tesla T4 (**sm75**), not CPU torch. The torch CUDA wheel variant is selected by `PYTORCH_CUDA_INDEX_URL`; no torch version is pinned in advance. Default public index template: `https://download.pytorch.org/whl/cu121`; **the CUDA runtime/wheel combination must be proven by `probe_gpu.py` on Kaggle before pinning**. Kaggle driver CUDA capability does not by itself prove torch CUDA runtime compatibility.
 
-Installation order is intentional: **torch CUDA first, then Nerfstudio, gsplat, tiny-cuda-nn**. `requirements-gpu.txt` is a template only. If it contains verified pins, matching `torch`, `nerfstudio`, `gsplat`, or `tiny-cuda-nn` requirements are used; otherwise verified pins are not invented. **No versions are pinned until Kaggle probe evidence exists; do not guess pins.** `tinycudann` / `tiny-cuda-nn` availability and any tiny-cuda-nn / gsplat build issues are recorded honestly.
+Installation order is intentional: **torch CUDA first, then Nerfstudio, gsplat, tiny-cuda-nn**. `requirements-gpu.txt` pins only evidence-verified versions: `torch==2.5.1+cu121`, `nerfstudio==1.1.5`, `gsplat==1.4.0`. The exact pin evidence is recorded in `kaggle/kaggle_environment.json` / `kaggle/gpu_probe_manifest.json`; torch `2.5.1+cu121` came from the first successful T4 run, and Nerfstudio/gsplat versions had `PASSED`. **`tiny-cuda-nn` remains unpinned until it builds + probes.** `CUDA_HOME` + `TORCH_CUDA_ARCH_LIST=7.5` target T4. `tinycudann` / `tiny-cuda-nn` availability and any tiny-cuda-nn / gsplat build issues are recorded honestly.
 
 ### tiny-cuda-nn source build
 

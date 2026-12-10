@@ -90,6 +90,11 @@ def _torch_cuda_wheel_installed() -> bool:
     return bool(getattr(version, "cuda", None)) and bool(getattr(torch, "__version__", None))
 
 
+def _pinned_torch_version(requirement: str) -> str | None:
+    match = re.match(r"(?i)^torch(?:\[[^\]]+\])?\s*==\s*([^\s;,]+)", requirement.strip())
+    return match.group(1) if match else None
+
+
 def _installed(check: Callable[[], bool]) -> bool:
     try:
         return bool(check())
@@ -125,7 +130,16 @@ def _requirement_for(requirements: list[str], names: set[str], default: str) -> 
     return default
 
 
-def _pip_install(requirements: list[str], *, index_url: str | None = None, timeout: int = 3600, env: dict[str, str] | None = None) -> None:
+def _pip_install(
+    requirements: list[str],
+    *,
+    index_url: str | None = None,
+    extra_index_url: str | None = None,
+    timeout: int = 3600,
+    env: dict[str, str] | None = None,
+    constraints: list[str] | None = None,
+    no_build_isolation: bool = False,
+) -> None:
     if not requirements:
         return
     uv = shutil.which("uv")
@@ -135,7 +149,22 @@ def _pip_install(requirements: list[str], *, index_url: str | None = None, timeo
         command = [sys.executable, "-m", "pip", "install", *requirements]
     if index_url:
         command.extend(["--index-url", index_url])
-    _run(command, timeout=timeout, env=env)
+    if extra_index_url:
+        command.extend(["--extra-index-url", extra_index_url])
+    if no_build_isolation:
+        command.append("--no-build-isolation")
+
+    constraints_path: Path | None = None
+    try:
+        if constraints:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", prefix="scene-engine-constraints-", suffix=".txt", delete=False) as handle:
+                constraints_path = Path(handle.name)
+                handle.write("\n".join(constraints) + "\n")
+            command.extend(["--constraint", str(constraints_path)])
+        _run(command, timeout=timeout, env=env)
+    finally:
+        if constraints_path is not None:
+            constraints_path.unlink(missing_ok=True)
 
 
 def _detect_cuda_home() -> str | None:
@@ -149,8 +178,9 @@ def _detect_cuda_home() -> str | None:
     return str(nvcc_path.parent.parent)
 
 
-def _install_tinycudann(requirements: list[str]) -> None:
-    _pip_install(["ninja"], timeout=300)
+def _install_tinycudann(requirements: list[str], torch_constraints: list[str] | None = None) -> None:
+    pinned = list(torch_constraints or [])
+    _pip_install(["ninja", "setuptools<81", "wheel"], timeout=300, constraints=pinned, extra_index_url=PYTORCH_CUDA_INDEX_URL)
     requirement = _requirement_for(requirements, {"tiny-cuda-nn", "tinycudann"}, TINYCUDANN_GIT_REQUIREMENT)
     if _requirement_name(requirement) == "tinycudann":
         requirement = TINYCUDANN_GIT_REQUIREMENT
@@ -158,7 +188,14 @@ def _install_tinycudann(requirements: list[str]) -> None:
     cuda_home = _detect_cuda_home()
     if cuda_home:
         build_env["CUDA_HOME"] = cuda_home
-    _pip_install([requirement], timeout=1200, env=build_env)
+    _pip_install(
+        [requirement],
+        timeout=1200,
+        env=build_env,
+        constraints=pinned,
+        extra_index_url=PYTORCH_CUDA_INDEX_URL,
+        no_build_isolation=True,
+    )
 
 
 def _attempt(component: str, check: Callable[[], bool], install: Callable[[], None], failures: list[Failure]) -> None:
@@ -294,23 +331,51 @@ def main() -> int:
         failures.append(("python-3.11", f"interpreter is {platform.python_version()}"))
 
     requirements = _requirements_lines()
-    _attempt("torch-cuda", _torch_cuda_wheel_installed, lambda: _pip_install([_requirement_for(requirements, {"torch"}, TORCH_CONSTRAINT)], index_url=PYTORCH_CUDA_INDEX_URL), failures)
-    _attempt("nerfstudio", lambda: _package_version("nerfstudio") is not None, lambda: _pip_install([_requirement_for(requirements, {"nerfstudio"}, NERFSTUDIO_CONSTRAINT)]), failures)
-    _attempt("gsplat", lambda: _package_version("gsplat") is not None, lambda: _pip_install([_requirement_for(requirements, {"gsplat"}, GSPLAT_CONSTRAINT)]), failures)
-    _attempt("tinycudann", lambda: _package_version("tinycudann") is not None or _package_version("tiny-cuda-nn") is not None, lambda: _install_tinycudann(requirements), failures)
+    torch_requirement = _requirement_for(requirements, {"torch"}, TORCH_CONSTRAINT)
+    required_torch_version = _pinned_torch_version(torch_requirement)
+
+    def torch_cuda_matches_requirements() -> bool:
+        if not _torch_cuda_wheel_installed():
+            return False
+        if required_torch_version and _package_version("torch") != required_torch_version:
+            return False
+        return True
+
+    _attempt("torch-cuda", torch_cuda_matches_requirements, lambda: _pip_install([torch_requirement], index_url=PYTORCH_CUDA_INDEX_URL), failures)
+    captured_torch_version = required_torch_version or _package_version("torch")
+    torch_constraints = [f"torch=={captured_torch_version}"] if captured_torch_version else []
+    nerfstudio_requirement = _requirement_for(requirements, {"nerfstudio"}, NERFSTUDIO_CONSTRAINT)
+    gsplat_requirement = _requirement_for(requirements, {"gsplat"}, GSPLAT_CONSTRAINT)
+    _attempt("nerfstudio", lambda: _package_version("nerfstudio") is not None, lambda: _pip_install([nerfstudio_requirement], constraints=torch_constraints, extra_index_url=PYTORCH_CUDA_INDEX_URL), failures)
+    _attempt("gsplat", lambda: _package_version("gsplat") is not None, lambda: _pip_install([gsplat_requirement], constraints=torch_constraints, extra_index_url=PYTORCH_CUDA_INDEX_URL), failures)
+    _attempt("tinycudann", lambda: _package_version("tinycudann") is not None or _package_version("tiny-cuda-nn") is not None, lambda: _install_tinycudann(requirements, torch_constraints), failures)
     _attempt("ffmpeg", lambda: shutil.which("ffmpeg") is not None, lambda: _apt_get_install("ffmpeg", "ffmpeg"), failures)
     _attempt("colmap", lambda: shutil.which("colmap") is not None, lambda: _apt_get_install("colmap", "colmap"), failures)
 
     try:
-        torch_cuda_rechecked = _installed(_torch_cuda_wheel_installed)
+        cuda_enabled = _torch_cuda_wheel_installed()
+        final_torch_version = _package_version("torch")
     except Exception as exc:
-        torch_cuda_rechecked = False
+        cuda_enabled = False
+        final_torch_version = None
         final_torch_error = _print_failed("torch-cuda", exc)
+        torch_cuda_rechecked = False
     else:
+        version_matches = final_torch_version == captured_torch_version
+        torch_cuda_rechecked = version_matches and cuda_enabled
         if torch_cuda_rechecked:
-            print("torch-cuda: re-verified after all installs")
+            print("torch-cuda: re-verified after all installs; version unchanged + CUDA enabled")
+        elif not version_matches:
+            final_torch_error = (
+                f"torch version mismatch after all installs: captured={captured_torch_version!r}; "
+                f"installed={final_torch_version!r}; cuda_enabled={cuda_enabled}; version_matches={version_matches}."
+            )
+            _print_failed("torch-cuda", final_torch_error)
         else:
-            final_torch_error = "final re-verification after Nerfstudio/gsplat/tinycudann found no CUDA-enabled torch runtime"
+            final_torch_error = (
+                f"final re-verification found no CUDA-enabled torch runtime: captured={captured_torch_version!r}; "
+                f"installed={final_torch_version!r}; cuda_enabled={cuda_enabled}."
+            )
             _print_failed("torch-cuda", final_torch_error)
     if not torch_cuda_rechecked and not any(component == "torch-cuda" for component, _ in failures):
         failures.append(("torch-cuda", final_torch_error))
