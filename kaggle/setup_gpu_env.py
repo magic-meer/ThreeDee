@@ -268,8 +268,6 @@ def main() -> int:
     failures.extend(early_failures)
     if not python_is_311() and not early_failures:
         failures.append(("python-3.11", f"interpreter is {platform.python_version()}"))
-    elif not python_is_311():
-        failures.append(("python-3.11", f"interpreter is {platform.python_version()}"))
 
     requirements = _requirements_lines()
     _attempt("torch-cuda", _torch_cuda_wheel_installed, lambda: _pip_install([_requirement_for(requirements, {"torch"}, TORCH_CONSTRAINT)], index_url=PYTORCH_CUDA_INDEX_URL), failures)
@@ -278,6 +276,20 @@ def main() -> int:
     _attempt("tinycudann", lambda: _package_version("tinycudann") is not None or _package_version("tiny-cuda-nn") is not None, lambda: _pip_install([_requirement_for(requirements, {"tinycudann", "tiny-cuda-nn"}, TINYCUDANN_CONSTRAINT)]), failures)
     _attempt("ffmpeg", lambda: shutil.which("ffmpeg") is not None, lambda: _apt_get_install("ffmpeg", "ffmpeg"), failures)
     _attempt("colmap", lambda: shutil.which("colmap") is not None, lambda: _apt_get_install("colmap", "colmap"), failures)
+
+    try:
+        torch_cuda_rechecked = _installed(_torch_cuda_wheel_installed)
+    except Exception as exc:
+        torch_cuda_rechecked = False
+        final_torch_error = _print_failed("torch-cuda", exc)
+    else:
+        if torch_cuda_rechecked:
+            print("torch-cuda: re-verified after all installs")
+        else:
+            final_torch_error = "final re-verification after Nerfstudio/gsplat/tinycudann found no CUDA-enabled torch runtime"
+            _print_failed("torch-cuda", final_torch_error)
+    if not torch_cuda_rechecked and not any(component == "torch-cuda" for component, _ in failures):
+        failures.append(("torch-cuda", final_torch_error))
 
     report = collect_versions()
     report.update(

@@ -227,12 +227,31 @@ def _imported_package_item(module_name: str, distribution_name: str, *, required
     return _item(PASSED, required=required, version=version, module=module_name)
 
 
-def _version_key(version: str) -> tuple[int, int, int]:
+def _version_numbers(version: str) -> list[int]:
     core = version.strip().split("+", 1)[0].split("-", 1)[0]
-    nums = [int(value) for value in re.findall(r"\d+", core)[:3]]
+    return [int(value) for value in re.findall(r"\d+", core)]
+
+
+def _version_key(version: str) -> tuple[int, int, int]:
+    nums = _version_numbers(version)[:3]
     while len(nums) < 3:
         nums.append(0)
     return (nums[0], nums[1], nums[2])
+
+
+def _check_compatible_release(version: str, wanted: str) -> bool | None:
+    actual_key = _version_key(version)
+    lower_bound = _version_key(wanted)
+    if actual_key < lower_bound:
+        return False
+    wanted_nums = _version_numbers(wanted)
+    if len(wanted_nums) < 2:
+        return None
+    upper_nums = wanted_nums[:-1]
+    upper_nums[-1] += 1
+    upper_padded = [*upper_nums, 0, 0, 0][:3]
+    upper_bound = (upper_padded[0], upper_padded[1], upper_padded[2])
+    return actual_key < upper_bound
 
 
 def _check_specifier(version: str, specifier: str) -> bool | None:
@@ -253,7 +272,7 @@ def _check_specifier(version: str, specifier: str) -> bool | None:
     if operator == "==":
         return actual_key == wanted_key
     if operator == "~=":
-        return actual_key >= wanted_key
+        return _check_compatible_release(version, wanted)
     return None
 
 
@@ -281,7 +300,11 @@ def _gsplat_item() -> dict[str, Any]:
     except Exception as exc:
         return _failed_item(exc, version=None, checks={}, torch_version=None)
 
-    version = _package_version("gsplat") or getattr(module, "__version__", None) or None
+    try:
+        distribution_version = _package_version("gsplat")
+    except Exception as exc:
+        return _failed_item(exc, version=None, checks={}, torch_version=None)
+    version = distribution_version or getattr(module, "__version__", None) or None
     if not version:
         return _item(FAILED, error="gsplat imported but version metadata could not be determined.", version=None, checks={})
 
@@ -292,7 +315,15 @@ def _gsplat_item() -> dict[str, Any]:
         torch_version = getattr(torch, "__version__", None) or None
     except Exception:
         torch_version = None
-    requirements = importlib.metadata.requires("gsplat") or []
+    try:
+        requirements = importlib.metadata.requires("gsplat") or []
+    except Exception as exc:
+        return _failed_item(
+            exc,
+            version=version,
+            checks={"module_version_attr": getattr(module, "__version__", None)},
+            torch_version=None,
+        )
     torch_requirements = [req for req in requirements if re.match(r"(?i)^torch(?:\[.*\])?\b", req.split(";", 1)[0].strip())]
     specifier_checks = _check_torch_requirements(torch_requirements, torch_version or "")
     checks = {
@@ -350,14 +381,13 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 def run_probe() -> dict[str, Any]:
     nvidia_item, physical_indices = _nvidia_smi_item()
-    torch_item = _torch_cuda_item()
     device_item, process_visible_count = _device_enumeration_item()
     process_visible_indices = device_item.get("process_visible_gpu_indices")
 
     items = {
         "nvidia-smi": nvidia_item,
         "python_version": _python_version_item(),
-        "torch_version": torch_item,
+        "torch_version": _torch_cuda_item(),
         "torch_cuda_available": _cuda_available_item(),
         "device_enumeration": device_item,
         "real_cuda_tensor_operation": _real_cuda_tensor_operation_item(),
@@ -366,6 +396,15 @@ def run_probe() -> dict[str, Any]:
         "colmap": _external_tool_item("colmap", ["-h"], required=True, display="COLMAP"),
         "ffmpeg": _external_tool_item("ffmpeg", ["-version"], required=False, display="FFmpeg"),
     }
+
+    items["torch_version"] = _torch_cuda_item()
+    if items["torch_version"].get("status") == PASSED and not items["torch_version"].get("cuda_runtime"):
+        items["torch_version"] = _item(
+            FAILED,
+            error="torch_version reported PASSED but CUDA runtime version is unknown; refusing inconsistent report.",
+            version=items["torch_version"].get("version"),
+            cuda_runtime=None,
+        )
 
     failed_required = [name for name, item in items.items() if item.get("required") and item.get("status") != PASSED]
     overall_status = PASSED if not failed_required else FAILED

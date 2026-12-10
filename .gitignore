@@ -45,3 +45,8 @@ datasets/*
 
 # OS files
 .DS_Store
+
+# Kaggle Phase 1.5 generated GPU environment and evidence scratch
+.venv-gpu/
+kaggle_environment.json
+kaggle/gpu_probe_manifest.json
