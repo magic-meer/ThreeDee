@@ -1,0 +1,11 @@
+# TEMPLATE ONLY - no versions are pinned until Kaggle probe evidence exists.
+# Add verified pins (or VCS/commit constraints) only after a real T4 probe passes.
+# Candidate distributions (intentionally no version specifiers):
+# nerfstudio
+# gsplat
+# tinycudann
+# torch
+# Optional, only if required by the verified Nerfstudio/gsplat combination:
+# ninja
+# Verified Kaggle commands should install a CUDA-enabled torch build first,
+# then nerfstudio + gsplat + tinycudann; see setup_gpu_env.py ordering.
