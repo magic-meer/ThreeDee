@@ -6,7 +6,7 @@
 # torch 2.15.0+cu132 (CUDA runtime 13.2), nerfstudio 1.1.5, gsplat 1.4.0, real CUDA op,
 # COLMAP 3.9.1, FFmpeg 6.1.1. A 2.5.1+cu121 torch also imported but tiny-cuda-nn build
 # failed because nvcc was 13.0 (torch CUDA mismatch) — torch must match nvcc.
-torch
+torch>=2.13,<2.16+cu130
 # Probe-passed versions (Kaggle T4, 2026-12-10).
 nerfstudio==1.1.5
 gsplat==1.4.0

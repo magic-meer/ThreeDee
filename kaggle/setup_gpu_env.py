@@ -40,16 +40,28 @@ def _nvcc_cuda_version() -> str | None:
     return f"{m.group(1)}.{m.group(2)}" if m else None
 
 def _pytorch_index_for_nvcc() -> str:
-    # Explicit override wins.
     forced = os.environ.get("PYTORCH_CUDA_INDEX_URL")
-    if forced:
-        return forced
     ver = _nvcc_cuda_version()
     if ver:
         major, minor = ver.split(".")
         tag = f"cu{major}{minor}"  # e.g. 13.0 -> cu130, 12.1 -> cu121
-        return f"https://download.pytorch.org/whl/{tag}"
-    # No nvcc visible; fall back to cu121 (common) but do not lie.
+        derived = f"https://download.pytorch.org/whl/{tag}"
+        if forced:
+            # Honor the override only when it matches the nvcc-detected CUDA.
+            # A contradicting override makes tiny-cuda-nn fail with a CUDA
+            # version mismatch against the torch wheel, so ignore it.
+            if forced.rstrip("/") == derived:
+                return forced
+            print(
+                f"WARNING: PYTORCH_CUDA_INDEX_URL={forced!r} contradicts "
+                f"detected nvcc CUDA {ver}; ignoring it and using {derived}"
+            )
+            return derived
+        return derived
+    # No nvcc visible; honor explicit override if given, else fall back to cu121
+    # (common) but do not lie.
+    if forced:
+        return forced
     return "https://download.pytorch.org/whl/cu121"
 
 PYTORCH_CUDA_INDEX_URL = _pytorch_index_for_nvcc()
