@@ -1,199 +1,239 @@
-# ANNaDL — 3D Scene Reconstruction Project
+<p align="center">
+  <img src="logo.svg" alt="ThreeDee — 3D scene reconstruction" width="176" />
+</p>
 
-**AIC380 — Artificial Neural Networks and Deep Learning** · Fall 2026 · COMSATS University Islamabad, Attock Campus
+<h1 align="center">ThreeDee</h1>
 
-A local-first platform that reconstructs 3D scenes from photos or video, comparing **NeRF** (Nerfstudio `nerfacto`) against **3D Gaussian Splatting** (Nerfstudio `splatfacto` / `gsplat`), with an educational from-scratch **Tiny NeRF** implemented in PyTorch.
+<p align="center">
+  <strong>From multiple views to a 3D scene.</strong><br />
+  An experimental, modular pipeline for reconstructing real-world scenes from images and video.
+</p>
 
----
-
-## Group
-
-| Member | Registration No. |
-|--------|------------------|
-| Meher Ali | CIIT/FA23-BCS-059/ATK |
-| Hammad Ali | CIIT/FA23-BCS-007/ATK |
-| Hafiz Muhammad Ali | CIIT/FA23-BCS-006/ATK |
-| Ahmad Yousuf | CIIT/FA23-BCS-016/ATK |
-
-**Instructor:** Ms. Maryam Bibi
-
----
-
-## Repository
-
-**GitHub:** https://github.com/magic-meer/ThreeDee
-
-| Branch / Release | Purpose |
-|------------------|---------|
-| `main` | Stable baseline |
-| `feat/phase1.5-gpu-validation` | Active development — current working branch |
-| `v1.0-lab3` | Lab Assignment 3 release (baseline models) |
-| `v2.0-lab4` | Lab Assignment 4 release (custom architecture) |
+<p align="center">
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white" alt="Python 3.11" /></a>
+  <a href="https://pytorch.org/"><img src="https://img.shields.io/badge/PyTorch-2.x-EE4C2C?logo=pytorch&logoColor=white" alt="PyTorch" /></a>
+  <a href="https://docs.nerf.studio/"><img src="https://img.shields.io/badge/Nerfstudio-nerfacto-5B6ABF" alt="Nerfstudio" /></a>
+  <a href="https://github.com/graphdeco-inria/gaussian-splatting"><img src="https://img.shields.io/badge/3D_Gaussian_Splatting-research-16A6A1" alt="3D Gaussian Splatting" /></a>
+  <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/API-FastAPI-009688?logo=fastapi&logoColor=white" alt="FastAPI" /></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/UI-React-61DAFB?logo=react&logoColor=222" alt="React" /></a>
+  <img src="https://img.shields.io/badge/Status-Research%20prototype-orange" alt="Research prototype" />
+</p>
 
 ---
 
-## Project Structure
+**ThreeDee** is an ongoing computer-vision and deep-learning project exploring how a collection of photographs or video frames can be turned into a navigable 3D representation of a scene.
 
-```
-ThreeDee/
-├── engine/                     # Standalone reconstruction engine (Python 3.11)
-│   ├── src/scene_engine/
-│   │   ├── contracts/          # Versioned JSON contracts + atomic I/O
-│   │   ├── preprocessing/      # Video, images, frame selection, dataset adapter
-│   │   ├── camera/             # COLMAP SfM + coordinate conversion
-│   │   ├── methods/            # nerfacto, splatfacto, tiny_nerf adapters
-│   │   ├── evaluation/         # PSNR/SSIM/LPIPS, performance, reports, GPU monitor
-│   │   ├── hardware.py         # GPU/device detection with readiness tiers
-│   │   └── cli/                # scene-engine CLI
-│   ├── tests/                  # CPU unit tests (90 pass)
-│   └── tests_gpu/              # GPU integration tests (fail without CUDA — by design)
-├── backend/                    # FastAPI application + SQLite services
-├── worker/                     # Background job queue + engine subprocess runner
-├── apps/web/                   # React + TypeScript + Vite frontend skeleton
-├── kaggle/                     # GPU validation runbook + one-click notebook
-│   ├── setup_gpu_env.py        # Provision Kaggle T4 ×2 GPU environment
-│   ├── probe_gpu.py            # Verify CUDA, nerfstudio, gsplat, COLMAP
-│   ├── kaggle_run_all.ipynb    # ⭐ One-click: clone → train → evaluate → infer
-│   ├── run_gpu_experiments.py  # Nerfacto/Splatfacto experiment runner
-│   ├── phase1_5_ledger.json    # Phase 1.5 progress ledger
-│   └── README.md               # Kaggle instructions
-├── labReport/                  # ⭐ Lab 3 & 4 reports + code + Kaggle outputs
-│   ├── lab3/
-│   │   ├── ANNaDL_Lab_Assignment_3_Meher_059.pdf   # Compiled report
-│   │   ├── src/                  # data_pipeline.py, metrics.py, baselines/
-│   │   ├── configs/config.yaml
-│   │   ├── experiments/          # lab3_baselines_table.csv + results.json
-│   │   ├── saved_models/         # preprocessors/, baselines/*_best.pt, manifest
-│   │   └── requirements.txt
-│   └── lab4/
-│       ├── ANNaDL_Lab_Assignment_4_Meher_059.pdf   # Compiled report
-│       ├── src/                  # proposed_model.py, train_proposed.py, ablation_study.py, inference.py
-│       ├── experiments/          # lab4_ablation_table.csv + results.json
-│       ├── saved_models/         # proposed/best_model.pt
-│       └── requirements.txt
-├── docs/
-│   ├── 3d_scene_reconstruction_project_spec.md    # Full specification
-│   ├── decisions.md                                # Architecture decisions
-│   ├── environment.md                              # Verified runtime constraints
-│   └── plans/                                      # Runbook, protocol, review report
-├── experiments/                # Phase 7 ablation runner
-├── DEMO.md                     # Professor demo guide
-└── AGENTS.md                   # Engineering rules
+The project focuses on two complementary neural rendering approaches:
+
+- **Neural Radiance Fields (NeRF)** — represented by Nerfstudio's `nerfacto` pipeline.
+- **3D Gaussian Splatting (3DGS)** — represented by Nerfstudio's `splatfacto` pipeline and `gsplat`.
+
+Alongside these full-scale methods, the repository contains **Tiny NeRF**, a small educational implementation built from scratch in PyTorch. It is intended to make the core ideas behind neural volume rendering inspectable and understandable.
+
+The long-term goal is a local-first tool where a user can provide images or a video, prepare camera poses, run a reconstruction, inspect the result, and compare methods using reproducible experiments.
+
+> **Project status:** active research prototype. The standalone engine foundation and GPU environment setup are in place. End-to-end reconstruction on real scenes and the integrated application are still being validated and developed. See [Current state](#current-state) before trying to run the full pipeline.
+
+## At a glance
+
+| Area | What it does |
+| --- | --- |
+| Input | Accepts a set of images or video intended to capture one static scene from multiple viewpoints |
+| Preprocessing | Validates media, extracts/selects frames, and prepares a reconstruction dataset |
+| Camera estimation | Uses COLMAP structure-from-motion to estimate camera poses when poses are not already available |
+| Reconstruction | Provides adapters for Nerfacto and Splatfacto, plus a from-scratch Tiny NeRF |
+| Evaluation | Supports image-quality and performance measurements such as PSNR, SSIM, LPIPS (when available), training time, and memory |
+| Application | Early FastAPI, worker, and React scaffolding for a future local-first workflow |
+
+## Reconstruction pipeline
+
+```mermaid
+flowchart TD
+    A["Images or video"] --> B["Validation and frame preparation"]
+    B --> C["Camera pose estimation"]
+    C --> D["Prepared scene dataset"]
+    D --> E["Nerfacto"]
+    D --> F["Splatfacto / gsplat"]
+    D --> G["Tiny NeRF · PyTorch"]
+    E --> H["Checkpoints and rendered views"]
+    F --> H
+    G --> H
+    H --> I["Evaluation and comparison"]
+    H --> J["3D viewing / export"]
 ```
 
----
+A reconstruction is **per scene**: each input scene has its own media preparation, camera calibration/pose estimation, and model training. This is not a single pretrained model that can reconstruct arbitrary scenes in one forward pass.
+
+## Methods
+
+### Nerfacto — Neural Radiance Fields
+
+Nerfacto is the full-scale NeRF baseline, provided through [Nerfstudio](https://docs.nerf.studio/). It learns a continuous scene representation and renders novel viewpoints using volumetric rendering.
+
+### Splatfacto — 3D Gaussian Splatting
+
+Splatfacto is the 3DGS baseline in Nerfstudio, using [gsplat](https://github.com/nerfstudio-project/gsplat). It represents the scene with optimized 3D Gaussians and rasterizes them to produce novel views.
+
+### Tiny NeRF — educational implementation
+
+Tiny NeRF is implemented in PyTorch to expose the main building blocks:
+
+- Positional encoding
+- Camera-ray generation
+- Stratified sampling along rays
+- An MLP that predicts density and color
+- Volume rendering and transmittance
+- Photometric loss and optimization
+- Checkpointing, rendering, and PSNR measurement
+
+Tiny NeRF is deliberately small. It is a learning and experimentation component, not a replacement for the full Nerfacto pipeline.
 
 ## Architecture
 
-Strict layer isolation is enforced:
+The repository is organized around an independently executable reconstruction engine. The application layer is intended to orchestrate that engine rather than contain the reconstruction algorithms.
 
-- **`engine/`** never imports `backend`, `worker`, `apps`, `fastapi`, `sqlalchemy`, or `sqlite3`. Python 3.11 only (`>=3.11,<3.12`).
-- **Root `pyproject.toml`** holds only application/worker dependencies (FastAPI, SQLAlchemy, Alembic, WebSockets).
-- The worker invokes the engine through CLI subprocesses with argument lists and `shell=False`, using versioned JSON contracts.
-- SQLite stores metadata only; images, checkpoints, renders, and PLY files stay on the filesystem.
-
----
-
-## Quick Start
-
-### 1. Environment check + CPU tests (works on this laptop)
-
-```bash
-python3 scripts/check_environment.py                          # host + engine check
-uv sync --project engine --extra dev                          # sync Python 3.11 engine env
-uv run --project engine pytest -v                             # 90 tests pass
-uv run --project engine pytest -v --ignore=engine/tests_gpu   # CPU-only clean run
+```text
+ThreeDee/
+├── engine/          # Standalone Python reconstruction engine
+├── kaggle/          # Separate GPU environment setup and experiment tooling
+├── backend/         # FastAPI application scaffold
+├── worker/          # Background execution scaffold
+├── apps/web/        # React + TypeScript frontend scaffold
+├── shared/          # Shared contracts and supporting code
+├── storage/         # Local artifact/storage area
+├── experiments/     # Experiment and ablation tooling
+├── datasets/        # User-provided datasets (not bundled)
+├── docs/            # Specification, decisions, environment notes and plans
+├── DEMO.md          # Current demo/run notes
+└── labReport/       # Course lab deliverables (see Coursework archive)
 ```
 
-> `engine/tests_gpu/` tests **fail** (never skip) on a CPU-only host — they report `PENDING_GPU_VALIDATION` explicitly. This is by design (Decision 003).
+### Design principles
 
-### 2. Backend + frontend (CPU)
+- **Engine independence:** the reconstruction engine can be invoked through its CLI without starting the web application.
+- **Explicit contracts:** components exchange versioned JSON inputs, manifests, and results.
+- **Separate environments:** the CPU development engine and the Kaggle CUDA environment are kept separate.
+- **No silent fallbacks:** full Nerfacto/Splatfacto training must not quietly fall back to CPU.
+- **Reproducibility:** record dataset identity, preprocessing settings, model configuration, environment versions, and measured outputs.
+- **Honest evaluation:** missing or unmeasured values remain unavailable; mock outputs are never presented as real reconstructions.
+
+## Current state
+
+This repository contains meaningful implementation, but not every layer is production-ready. The status below distinguishes implemented code from end-to-end validation.
+
+| Component | Current status |
+| --- | --- |
+| Standalone engine | Core package, CLI, contracts, preprocessing and method adapters implemented; CPU test suite available |
+| Tiny NeRF | Implemented from scratch and exercised on a small synthetic NeRF scene |
+| Nerfacto adapter | Implemented; Kaggle environment can install Nerfstudio; real-scene training and output validation remain to be documented with evidence |
+| Splatfacto adapter | Implemented; gsplat is available in the Kaggle environment; real-scene training and output validation remain to be documented with evidence |
+| GPU environment | Kaggle setup/probe tooling is present for the two-T4 environment; this confirms environment readiness, not reconstruction quality |
+| COLMAP | Integration is implemented; a successful real-scene SfM run and inspected camera poses still need to be recorded |
+| Evaluation | PSNR/SSIM and optional LPIPS/performance measurement code exists; a controlled, paired real-scene comparison is not yet established here |
+| FastAPI backend | Route and service scaffolding exists; several paths still use in-memory placeholder state rather than a complete persistent workflow |
+| Background worker | Early scaffold; queue claiming and full engine-job lifecycle are not yet integrated end to end |
+| React frontend | Route and page skeleton exists; upload, viewer, and comparison experiences are not yet complete |
+
+### Known environment limitation
+
+The Kaggle setup currently uses a CUDA-enabled PyTorch environment with Nerfstudio and gsplat. The optional `tiny-cuda-nn` extension has an upstream compiler compatibility issue with the current PyTorch headers. Nerfacto can use its native PyTorch MLP implementation instead, which is expected to be slower. This limitation does not by itself establish whether a complete Nerfacto or Splatfacto reconstruction succeeds.
+
+### What counts as a validated result?
+
+A successful installation or passing unit test is not proof of a scene reconstruction. A validated experiment should preserve, at minimum:
+
+1. The source dataset and selected image list.
+2. The preprocessing configuration and COLMAP registration/pose outputs.
+3. The exact model and training configuration.
+4. The trained checkpoint or Gaussian representation.
+5. Rendered evaluation views generated from that trained artifact.
+6. Measured metrics, runtime, and peak memory, with unavailable measurements clearly identified.
+
+No benchmark values are advertised here until they are backed by those artifacts.
+
+## Getting started
+
+### Requirements
+
+- Python **3.11** for the reconstruction engine.
+- [uv](https://docs.astral.sh/uv/) for Python environment management.
+- FFmpeg and COLMAP for video processing and structure-from-motion workflows.
+- A compatible NVIDIA GPU and CUDA-enabled PyTorch environment for full Nerfacto/Splatfacto training.
+- Node.js and pnpm for the frontend scaffold.
+
+The main development environment can run engine tests and smaller CPU-side tasks without an NVIDIA GPU. Full neural reconstruction training is intended for a compatible GPU environment such as the included Kaggle workflow.
+
+### Engine setup (CPU development)
+
+From the repository root:
 
 ```bash
-uv run uvicorn backend.app.main:app --reload --port 8000       # Terminal 1 — API
-uv run python -m worker.main                                   # Terminal 2 — worker
-cd apps/web && pnpm dev                                         # Terminal 3 — frontend
+uv sync --project engine --extra dev
+uv run --project engine pytest -v
 ```
 
-API: `http://127.0.0.1:8000/api/v1/health`
-
-### 3. GPU training on Kaggle (T4 ×2)
-
-The one-click path is **`kaggle/kaggle_run_all.ipynb`**:
-
-1. Open Kaggle → New Notebook → **GPU T4 ×2** → enable **Internet**
-2. Upload `kaggle/kaggle_run_all.ipynb`
-3. Run all cells — it clones the repo (HTTPS, branch `feat/phase1.5-gpu-validation`), installs dependencies, prepares data, trains models, evaluates, and runs inference.
-
-For manual setup:
+The engine package also exposes a CLI. Inspect its available commands with:
 
 ```bash
-python kaggle/setup_gpu_env.py                 # provision GPU venv
-.venv-gpu/bin/python kaggle/probe_gpu.py       # verify CUDA + tools
-.venv-gpu/bin/python kaggle/run_gpu_experiments.py --data-dir <your-data>
+uv run --project engine scene-engine --help
 ```
 
-> **tiny-cuda-nn is blocked upstream** (C++17 vs torch 2.x C++20 headers). Nerfacto uses its native PyTorch MLP fallback; Splatfacto/gsplat are unaffected. This is an honest, recorded limitation — not hidden.
+Use the engine README and CLI help for the current command arguments; dataset-specific preparation options depend on the selected input format.
 
----
+### GPU environment (Kaggle)
 
-## Rigor & Integrity
+The `kaggle/` directory contains a separate environment setup and GPU probe. It is designed to leave `engine/uv.lock` and the CPU development environment untouched.
 
-- **No fabricated results** — metrics come from `ns-eval` / `src/metrics.py`; unmeasured values remain `null`.
-- **No silent CPU fallback** — full training requires `local_gpu` or `external_engine`; otherwise `PENDING_GPU_VALIDATION`.
-- **No shell injection** — every `subprocess` call uses argument lists with `shell=False`.
-- **Atomic writes** — all manifests are written via temp file + fsync + `os.replace`.
-- **Portable config** — no hardcoded machine paths or secrets.
+1. Open Kaggle and create a notebook with **GPU T4 x2** enabled and internet access.
+2. Clone this repository or upload the relevant Kaggle notebook.
+3. Follow [the Kaggle runbook](kaggle/README.md).
+4. Run the environment probe before attempting any reconstruction.
+5. Preserve the generated environment manifest, logs, model artifacts, and renders for review.
 
----
+The two T4 devices have separate 15 GiB memory pools; their VRAM is not combined into one 30 GiB device. The current GPU tooling documents physical versus process-visible CUDA device indices.
 
-## Validation Status
+## Datasets
 
-| Phase | Status |
-|-------|--------|
-| Phase 1 — Engine foundation | ✅ Done |
-| Phase 1.5 — Kaggle GPU validation | ✅ Environment ready; real Splatfacto/Nerfacto runs on Kaggle |
-| Phase 2 — Dataset pipeline | ✅ Done |
-| Phase 3 — Tiny NeRF | ✅ Done, tested on synthetic Lego |
-| Phase 4 — Nerfacto adapter | ✅ Done (native MLP fallback) |
-| Phase 5 — Splatfacto adapter | ✅ Done + Gaussian PLY export |
-| Phase 6 — Evaluation | ✅ Done |
-| Phase 7 — Ablations | ✅ Deterministic runner |
-| Phase 8 — Application | ✅ Backend, worker, frontend skeleton |
-| Lab Assignment 3 | ✅ Report + code + Kaggle results |
-| Lab Assignment 4 | ✅ Report + code + Kaggle results |
+No large dataset is bundled with the repository. Download datasets separately and follow their individual terms of use.
 
-### Measured baseline results (Kaggle, synthetic smoke-test data)
+Useful research datasets include:
 
-| Model | Acc | Macro-F1 | ROC-AUC | Params (M) | Latency (ms) |
-|-------|-----|----------|---------|------------|--------------|
-| SimpleCNN | 0.70 | 0.67 | 0.90 | 0.09 | 0.65 |
-| ResNet-18 | 0.50 | 0.33 | 0.82 | 11.18 | 0.65 |
-| MobileNetV2 | 0.50 | 0.33 | 0.38 | 2.23 | 0.65 |
-| EfficientNet-B0 | 0.50 | 0.33 | 0.32 | 4.01 | 0.63 |
-| Proposed DBACNN | 0.50 | 0.33 | 0.50 | 0.14 | 0.69 |
+- [Mip-NeRF 360](https://jonbarron.info/mipnerf360/) — real-world indoor and outdoor scenes for novel-view synthesis.
+- [NeRF Synthetic](https://www.matthewtancik.com/nerf) — synthetic scenes with known camera parameters; useful for controlled development and Tiny NeRF validation.
+- [Tanks and Temples](https://www.tanksandtemples.org/) — additional real-world multi-view reconstruction scenes.
 
-> The Kaggle run used 80 synthetic noise images (40 per class) purely as an end-to-end smoke test. The metrics prove the pipeline works; for a real reconstruction demo, replace them with actual photos of a static object from multiple angles.
+For a fair Nerfacto-versus-Splatfacto comparison, use the same scene, source images, camera poses, image resolution, and held-out evaluation views wherever the methods permit.
 
----
+## Evaluation
+
+The project is designed to compare both reconstruction quality and practical cost.
+
+| Category | Measures |
+| --- | --- |
+| Image quality | PSNR, SSIM, LPIPS (when installed and successfully computed) |
+| Training cost | Training duration and peak GPU memory |
+| Runtime | Rendering throughput/FPS where measurable |
+| Artifacts | Checkpoint or Gaussian model size |
+
+Report preprocessing time separately from model training time. Compare models only when their input data and evaluation protocol are aligned.
 
 ## Documentation
 
-- [`DEMO.md`](DEMO.md) — 5-minute professor demo script
-- [`docs/3d_scene_reconstruction_project_spec.md`](docs/3d_scene_reconstruction_project_spec.md) — full specification
-- [`docs/decisions.md`](docs/decisions.md) — architecture decisions
-- [`docs/environment.md`](docs/environment.md) — verified runtime constraints
-- [`kaggle/README.md`](kaggle/README.md) — Kaggle setup details
-- [`docs/plans/kaggle_gpu_validation_runbook.md`](docs/plans/kaggle_gpu_validation_runbook.md) — experiment runbook
-- [`docs/plans/phase1_5_review_report.md`](docs/plans/phase1_5_review_report.md) — independent review
+- [Project specification](docs/3d_scene_reconstruction_project_spec.md)
+- [Architecture decisions](docs/decisions.md)
+- [Development environment record](docs/environment.md)
+- [Kaggle GPU runbook](kaggle/README.md)
+- [Demo and run guide](DEMO.md)
+- [Engine package notes](engine/README.md)
+
+## Coursework archive
+
+This project originated as part of the **Artificial Neural Networks and Deep Learning** course at COMSATS University Islamabad, Attock Campus.
+
+The `labReport/` directory preserves the submitted Lab Assignment 3 and Lab Assignment 4 reports and their associated code/results. Those assignments contain separate classification exercises required by the course. **They are not the 3D reconstruction method, training objective, or evaluation protocol of ThreeDee.** The central project remains multi-view 2D-to-3D scene reconstruction using NeRF and 3D Gaussian Splatting.
 
 ---
 
-## Submission Checklist
-
-- [x] Code committed and pushed to `feat/phase1.5-gpu-validation`
-- [x] Lab 3 & 4 PDFs in `labReport/` with real measured metrics
-- [x] GitHub links in both reports
-- [x] All four group members on both reports
-- [ ] Create GitHub Release `v1.0-lab3` (attach Lab 3 PDF)
-- [ ] Create GitHub Release `v2.0-lab4` (attach Lab 4 PDF)
+<p align="center">
+  Built as an ongoing exploration of neural scene representations, differentiable rendering, and practical 3D reconstruction.
+</p>
