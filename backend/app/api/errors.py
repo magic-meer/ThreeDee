@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from backend.app.core.logging import get_logger
 from backend.app.core.paths import UnsafePathError
+from backend.app.services.datasets import DatasetError
 from backend.app.services.projects import ProjectNotFoundError
 
 logger = get_logger(__name__)
@@ -24,10 +25,14 @@ _STATUS_CODES = {
     404: "not_found",
     405: "method_not_allowed",
     409: "conflict",
+    413: "payload_too_large",
+    415: "unsupported_media_type",
     422: "validation_error",
     429: "rate_limited",
     500: "internal_error",
+    502: "bad_gateway",
     503: "service_unavailable",
+    507: "insufficient_storage",
 }
 
 
@@ -112,6 +117,16 @@ async def project_not_found_handler(
     )
 
 
+async def dataset_error_handler(request: Request, exc: DatasetError) -> JSONResponse:
+    """Map dataset domain failures to their declared status and error code."""
+    return error_response(
+        exc.status_code,
+        exc.code,
+        exc.message,
+        details=exc.details,
+    )
+
+
 async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Log unexpected failures without leaking internals to the client."""
     logger.error("Unhandled API error", exc_info=exc)
@@ -124,4 +139,5 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(UnsafePathError, unsafe_path_exception_handler)
     app.add_exception_handler(ProjectNotFoundError, project_not_found_handler)
+    app.add_exception_handler(DatasetError, dataset_error_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
