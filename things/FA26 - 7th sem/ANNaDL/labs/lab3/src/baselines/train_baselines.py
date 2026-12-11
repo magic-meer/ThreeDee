@@ -37,7 +37,12 @@ try:
 except ImportError:
     YAML_AVAILABLE = False
 
-from .models import build_model, AVAILABLE_BASELINES
+# Allow running as standalone script or as module
+if __package__ is None or __package__ == "":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from src.baselines.models import build_model, AVAILABLE_BASELINES
+else:
+    from .models import build_model, AVAILABLE_BASELINES
 
 
 def _now() -> datetime:
