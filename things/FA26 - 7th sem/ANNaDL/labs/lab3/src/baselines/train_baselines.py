@@ -180,7 +180,7 @@ def train_baseline(
     """Train a single baseline model with early stopping and best-checkpoint saving."""
     model = build_model(model_name=model_name, num_classes=num_classes, pretrained=True).to(device)
     criterion = nn.CrossEntropyLoss()
-    optimizer = optim.Adam(model.parameters(), lr=config.get("learning_rate", 1e-4))
+    optimizer = optim.Adam(model.parameters(), lr=float(config.get("learning_rate", 1e-4)))
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
 
     num_epochs = config.get("num_epochs", 50)

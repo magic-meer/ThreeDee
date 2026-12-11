@@ -224,7 +224,7 @@ def run_ablation(
     for variant_id, name, model in variants:
         model = model.to(device)
         criterion = nn.CrossEntropyLoss()
-        optimizer = optim.Adam(model.parameters(), lr=config.get("learning_rate", 1e-4))
+        optimizer = optim.Adam(model.parameters(), lr=float(config.get("learning_rate", 1e-4)))
 
         # Quick training (few epochs for ablation comparison)
         train_subset = Subset(full_dataset, split_indices["train_indices"])
