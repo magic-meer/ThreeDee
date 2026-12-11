@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "project": "ANNaDL 3D Scene Reconstruction",
+  "phase": "1.5 GPU Validation",
+  "milestone": "First real Splatfacto + Nerfacto reconstructions",
+  "environment": {
+    "python": "3.11.17",
+    "torch": "2.x+cu130 (CUDA runtime 13.0)",
+    "cuda_runtime": "13.0",
+    "nvcc": "13.0",
+    "nerfstudio": "1.1.5",
+    "gsplat": "1.4.0",
+    "colmap": "3.9.1",
+    "ffmpeg": "6.1.1",
+    "tinycudann_available": false,
+    "tinycudann_block_reason": "upstream C++17/C++20 incompatibility with torch 2.x headers",
+    "nerfacto_mlp_fallback": true,
+    "splatfacto_gsplat_unaffected": true,
+    "gpus": [
+      {
+        "physical_index": 0,
+        "name": "Tesla T4",
+        "vram_mib": 15360
+      },
+      {
+        "physical_index": 1,
+        "name": "Tesla T4",
+        "vram_mib": 15360
+      }
+    ],
+    "checked_at": "2026-12-11T00:00:00+00:00"
+  },
+  "experiments": []
+}
