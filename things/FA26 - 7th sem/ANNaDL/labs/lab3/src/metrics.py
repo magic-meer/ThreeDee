@@ -37,6 +37,10 @@ from sklearn.metrics import (
 from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from baselines.models import build_model
+
 try:
     import joblib
     JOBLIB_AVAILABLE = True
@@ -114,13 +118,8 @@ def evaluate_checkpoint(
     model_config = checkpoint.get("model_config", {})
 
     num_classes = len(class_map)
-    # Build a simple classifier head based on config
-    feature_dim = model_config.get("feature_dim", 512)
-    model = nn.Sequential(
-        nn.AdaptiveAvgPool2d((1, 1)),
-        nn.Flatten(),
-        nn.Linear(feature_dim, num_classes),
-    ).to(device)
+    model_name = model_config.get("model_name", "simple_cnn")
+    model = build_model(model_name=model_name, num_classes=num_classes, pretrained=False).to(device)
 
     # Load compatible weights
     state_dict = model.state_dict()

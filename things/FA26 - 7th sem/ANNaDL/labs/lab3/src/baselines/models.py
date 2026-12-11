@@ -47,17 +47,17 @@ def _build_finetuned_model(
 ) -> nn.Module:
     """Build a torchvision pretrained model with a replaced classifier head."""
     if name == "resnet18":
-        weights = tv_models.ResNet18Weights.DEFAULT if pretrained else None
+        weights = tv_models.ResNet18_Weights.DEFAULT if pretrained else None
         model = tv_models.resnet18(weights=weights)
         in_features = model.fc.in_features
         model.fc = nn.Linear(in_features, num_classes)
     elif name == "mobilenetv2":
-        weights = tv_models.MobileNet_V2Weights.DEFAULT if pretrained else None
+        weights = tv_models.MobileNet_V2_Weights.DEFAULT if pretrained else None
         model = tv_models.mobilenet_v2(weights=weights)
         in_features = model.classifier[1].in_features
         model.classifier[1] = nn.Linear(in_features, num_classes)
     elif name == "efficientnet_b0":
-        weights = tv_models.EfficientNet_B0Weights.DEFAULT if pretrained else None
+        weights = tv_models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
         model = tv_models.efficientnet_b0(weights=weights)
         in_features = model.classifier[1].in_features
         model.classifier[1] = nn.Linear(in_features, num_classes)

@@ -102,7 +102,7 @@ class DBACNNNoSkip(nn.Module):
     def __init__(self, num_classes: int):
         super().__init__()
         self.shallow = ShallowBranch(in_channels=3, out_channels=64)
-        self.deep = CBAM.__new__(CBAM)  # placeholder, will rebuild properly
+        self.deep = None
         # Build deep branch without skip connection
         self.deep_conv1 = nn.Conv2d(64, 64, kernel_size=3, padding=1)
         self.deep_cbam1 = CBAM(64)

@@ -146,7 +146,7 @@ class ModelPredictor:
             "explanation": explanation,
             "all_probabilities": {
                 self.idx_to_class.get(i, f"class_{i}"): float(p)
-                for i, p in enumerate(probs[0].cpu().numpy())
+                for i, p in enumerate(probs[0].detach().cpu().numpy())
             },
         }
 
