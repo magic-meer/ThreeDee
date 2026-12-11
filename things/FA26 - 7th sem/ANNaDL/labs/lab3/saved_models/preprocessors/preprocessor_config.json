@@ -1,0 +1,19 @@
+{
+  "scaler_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab3/saved_models/preprocessors/scaler.pkl",
+  "class_map_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab3/saved_models/preprocessors/class_map.json",
+  "split_indices_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab3/saved_models/preprocessors/split_indices.json",
+  "image_size": [
+    224,
+    224
+  ],
+  "normalize_mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "normalize_std": [
+    0.229,
+    0.224,
+    0.225
+  ]
+}

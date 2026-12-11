@@ -1,0 +1,107 @@
+{
+  "device": "cuda",
+  "num_classes": 2,
+  "class_map": {
+    "class_a": 0,
+    "class_b": 1
+  },
+  "evaluated_at": "2026-12-11T07:11:25.892669+00:00",
+  "results": [
+    {
+      "checkpoint": "efficientnet_b0_best.pt",
+      "accuracy": 0.5,
+      "precision_macro": 0.25,
+      "precision_weighted": 0.25,
+      "recall": 0.5,
+      "f1_macro": 0.3333333333333333,
+      "roc_auc": 0.31500000000000006,
+      "pr_auc": 0.4048536327658546,
+      "confusion_matrix": [
+        [
+          0,
+          40
+        ],
+        [
+          0,
+          40
+        ]
+      ],
+      "param_count_m": 0.093506,
+      "inference_latency_ms": 0.6339646041659819,
+      "num_classes": 2,
+      "num_test_samples": 80
+    },
+    {
+      "checkpoint": "mobilenetv2_best.pt",
+      "accuracy": 0.5,
+      "precision_macro": 0.25,
+      "precision_weighted": 0.25,
+      "recall": 0.5,
+      "f1_macro": 0.3333333333333333,
+      "roc_auc": 0.37625,
+      "pr_auc": 0.4386086166680956,
+      "confusion_matrix": [
+        [
+          0,
+          40
+        ],
+        [
+          0,
+          40
+        ]
+      ],
+      "param_count_m": 0.093506,
+      "inference_latency_ms": 0.6489590833330302,
+      "num_classes": 2,
+      "num_test_samples": 80
+    },
+    {
+      "checkpoint": "resnet18_best.pt",
+      "accuracy": 0.5,
+      "precision_macro": 0.25,
+      "precision_weighted": 0.25,
+      "recall": 0.5,
+      "f1_macro": 0.3333333333333333,
+      "roc_auc": 0.816875,
+      "pr_auc": 0.8271491493845013,
+      "confusion_matrix": [
+        [
+          0,
+          40
+        ],
+        [
+          0,
+          40
+        ]
+      ],
+      "param_count_m": 0.093506,
+      "inference_latency_ms": 0.6474510104167072,
+      "num_classes": 2,
+      "num_test_samples": 80
+    },
+    {
+      "checkpoint": "simple_cnn_best.pt",
+      "accuracy": 0.7,
+      "precision_macro": 0.8125,
+      "precision_weighted": 0.8125,
+      "recall": 0.7,
+      "f1_macro": 0.6703296703296704,
+      "roc_auc": 0.8975,
+      "pr_auc": 0.8688039369161873,
+      "confusion_matrix": [
+        [
+          16,
+          24
+        ],
+        [
+          0,
+          40
+        ]
+      ],
+      "param_count_m": 0.093506,
+      "inference_latency_ms": 0.6476542395835357,
+      "num_classes": 2,
+      "num_test_samples": 80
+    }
+  ]
+}

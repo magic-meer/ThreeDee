@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "created_at": "2026-12-11T07:10:46.660360+00:00",
+  "num_classes": 2,
+  "class_names": [
+    "class_a",
+    "class_b"
+  ],
+  "baselines": [
+    {
+      "model_name": "simple_cnn",
+      "checkpoint_file": "simple_cnn_best.pt",
+      "param_count_m": 0.093506,
+      "best_val_loss": 0.6931228637695312,
+      "best_epoch": 21,
+      "framework": "torch",
+      "device": "cuda"
+    },
+    {
+      "model_name": "resnet18",
+      "checkpoint_file": "resnet18_best.pt",
+      "param_count_m": 11.177538,
+      "best_val_loss": 0.7335851788520813,
+      "best_epoch": 8,
+      "framework": "torch",
+      "device": "cuda"
+    },
+    {
+      "model_name": "mobilenetv2",
+      "checkpoint_file": "mobilenetv2_best.pt",
+      "param_count_m": 2.226434,
+      "best_val_loss": 0.6834922432899475,
+      "best_epoch": 3,
+      "framework": "torch",
+      "device": "cuda"
+    },
+    {
+      "model_name": "efficientnet_b0",
+      "checkpoint_file": "efficientnet_b0_best.pt",
+      "param_count_m": 4.01011,
+      "best_val_loss": 0.6949048042297363,
+      "best_epoch": 6,
+      "framework": "torch",
+      "device": "cuda"
+    }
+  ],
+  "proposed_model": {
+    "architecture": "DBACNN",
+    "checkpoint_file": "best_model.pt",
+    "param_count_m": 0.141716,
+    "best_val_loss": 0.6931784152984619,
+    "best_epoch": 50,
+    "framework": "torch",
+    "device": "cuda",
+    "innovations": [
+      "Dual-branch fusion (shallow + deep)",
+      "CBAM attention (channel + spatial)",
+      "Residual skip paths between branches",
+      "Label smoothing regularization"
+    ]
+  }
+}

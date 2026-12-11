@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "evaluated_at": "2026-12-11T07:12:20.248840+00:00",
+  "device": "cuda",
+  "num_classes": 2,
+  "variants": [
+    {
+      "accuracy": 0.5,
+      "avg_loss": 0.6931076049804688,
+      "macro_f1": 0.3333333333333333,
+      "param_count_m": 0.141716,
+      "variant": "A",
+      "name": "Full Proposed Model (DBACNN)",
+      "delta_accuracy": 0.0,
+      "delta_f1": 0.0,
+      "checkpoint_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_A.pt"
+    },
+    {
+      "accuracy": 0.5,
+      "avg_loss": 0.692922830581665,
+      "macro_f1": 0.3333333333333333,
+      "param_count_m": 0.138754,
+      "variant": "B",
+      "name": "w/o CBAM Attention",
+      "delta_accuracy": 0.0,
+      "delta_f1": 0.0,
+      "checkpoint_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_B.pt"
+    },
+    {
+      "accuracy": 0.5,
+      "avg_loss": 0.6931436657905579,
+      "macro_f1": 0.3333333333333333,
+      "param_count_m": 0.133396,
+      "variant": "C",
+      "name": "w/o Residual Skip Paths",
+      "delta_accuracy": 0.0,
+      "delta_f1": 0.0,
+      "checkpoint_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_C.pt"
+    },
+    {
+      "accuracy": 0.5,
+      "avg_loss": 0.692949116230011,
+      "macro_f1": 0.3333333333333333,
+      "param_count_m": 0.141716,
+      "variant": "D",
+      "name": "w/o Label Smoothing (standard CE)",
+      "delta_accuracy": 0.0,
+      "delta_f1": 0.0,
+      "checkpoint_path": "/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_D.pt"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+variant,name,accuracy,avg_loss,macro_f1,param_count_m,delta_accuracy,delta_f1,checkpoint_path
+A,Full Proposed Model (DBACNN),0.5,0.6931076049804688,0.3333333333333333,0.141716,0.0,0.0,/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_A.pt
+B,w/o CBAM Attention,0.5,0.692922830581665,0.3333333333333333,0.138754,0.0,0.0,/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_B.pt
+C,w/o Residual Skip Paths,0.5,0.6931436657905579,0.3333333333333333,0.133396,0.0,0.0,/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_C.pt
+D,w/o Label Smoothing (standard CE),0.5,0.692949116230011,0.3333333333333333,0.141716,0.0,0.0,/kaggle/working/ANNaDL Semester Project/things/FA26 - 7th sem/ANNaDL/labs/lab4/experiments/ablation_D.pt
