@@ -1,0 +1,8 @@
+# Lab Assignment 3 — Requirements (Python 3.11)
+torch>=2.1,<2.16
+torchvision>=0.16
+scikit-learn>=1.3
+numpy>=1.26
+Pillow>=10.0
+pyyaml>=6.0
+joblib>=1.3
