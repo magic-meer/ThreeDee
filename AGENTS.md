@@ -20,5 +20,6 @@ Instructions for AI coding agents working in this repository.
 
 ```bash
 python3 scripts/check_environment.py
-uv run --project engine pytest -v
+(cd engine && uv run pytest -v)   # run from engine/: the root invocation also collects backend/worker tests, which need the root venv
+uv run pytest backend/tests worker/tests -v
 ```

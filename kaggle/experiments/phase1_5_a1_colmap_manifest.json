@@ -1,0 +1,68 @@
+{
+  "experiment_id": "phase1.5-a1-colmap-room",
+  "phase": "A",
+  "task": "A1",
+  "title": "COLMAP SfM on Mip-NeRF 360 Room scene (Kaggle T4 x2)",
+  "scene": "Mip-NeRF 360 Room",
+  "source_url": "http://storage.googleapis.com/gresearch/refraw360/360_v2.zip",
+  "source_project_page": "https://jonbarron.info/mipnerf360/",
+  "hardware": "Kaggle 2x Tesla T4, 15360 MiB VRAM each, physical indices 0 and 1",
+  "python": "3.11.x (>=3.11,<3.12)",
+  "tools": {
+    "colmap": "3.9.1 (on PATH)",
+    "nerfstudio": "1.1.5 (ns-train, ns-eval, ns-export)",
+    "gsplat": "1.4.0",
+    "torch": "2.x+cu130 (CUDA runtime 13.0)"
+  },
+  "steps": [
+    {
+      "name": "download",
+      "command": "python kaggle/run_gpu_experiments.py --data-url http://storage.googleapis.com/gresearch/refraw360/360_v2.zip --data-dir /kaggle/working/data --skip-colmap --smoke-only  (download only; COLMAP runs in the next step)",
+      "notes": "Downloads 360_v2.zip (~2-5 GB), extracts it, isolates the indoor `room` scene images. Kaggle session must have GPU T4 x2 + internet enabled. Repo checked out at /kaggle/working/ThreeDee."
+    },
+    {
+      "name": "extract",
+      "command": "Handled by run_gpu_experiments.py _download_dataset -> _extract_archive (zipfile.extractall) into --data-dir.",
+      "notes": "Expected layout after extraction: <data-dir>/360_v2/<scene>/room/images/... (adjust $ROOM to the real path found by find)."
+    },
+    {
+      "name": "colmap_sfm",
+      "command": "colmap feature_extractor --database_path $ROOM/database.db --image_path $ROOM/images --ImageReader.camera_model OPENCV --ImageReader.single_camera 1\ncolmap exhaustive_matcher --database_path $ROOM/database.db\ncolmap mapper --database_path $ROOM/database.db --image_path $ROOM/images --output_path $ROOM/sparse",
+      "engine_entry": "scene_engine.camera.colmap.run_colmap_sfm(images_dir, colmap_output_dir, min_registered_ratio=0.5)",
+      "notes": "Runs feature_extractor, exhaustive_matcher, mapper as subprocess argument lists (shell=False). No silent CPU fallback. Writes $ROOM/sparse/0/ (cameras.bin, images.bin, points3D.bin) and colmap.log."
+    },
+    {
+      "name": "validate_registration",
+      "command": "Validated in-engine by scene_engine.camera.validation.validate_colmap_registration(total_images, registered_images, sparse_points_count, min_registered_ratio=0.5).",
+      "acceptance": "registered/total >= 0.5 AND sparse points > 0. Record registered_images vs total_images in the ledger colmap_summary block."
+    },
+    {
+      "name": "export_transforms",
+      "command": "scene_engine.camera.colmap.export_colmap_transforms(colmap_output_dir, images_dir, dataset_dir) writes dataset_dir/transforms.json.",
+      "notes": "Converts COLMAP poses (OpenCV w2c) to OpenGL/Nerfstudio c2w. Payload: w, h, fl_x, fl_y, cx, cy, camera_model, camera_angle_x, camera_angle_y, frames[]."
+    }
+  ],
+  "expected_outputs": [
+    "transforms.json (NeRF-style, valid JSON with frames array)",
+    "dataset_manifest.json (engine DatasetManifest with colmap summary)",
+    "colmap.log (concatenated feature_extractor + exhaustive_matcher + mapper stdout/stderr)",
+    "sparse model: <data-dir>/colmap/sparse/0/ with cameras.bin, images.bin, points3D.bin (non-empty)"
+  ],
+  "acceptance_criteria": {
+    "registered_total_ratio": ">= 0.5",
+    "sparse_points": "> 0",
+    "transforms_json": "valid JSON with a frames array (>= 1 frame), intrinsics (fl_x/fl_y/cx/cy) and camera_angle_x/y present",
+    "colmap_exit_code": "0 for feature_extractor, exhaustive_matcher, and mapper",
+    "no_fabricated_poses": "poses come only from COLMAP mapper output; no fallback/synthetic poses"
+  },
+  "ledger": "kaggle/phase1_5_ledger.json (experiments array appends one entry per run; colmap_summary recorded in _prepare_dataset)",
+  "status": "pending_kaggle_execution",
+  "created_at": "2026-12-12T00:00:00+00:00",
+  "ready_to_execute": false,
+  "blockers": [
+    "Must run on Kaggle (GPU T4 x2 + internet enabled); cannot execute from this harness.",
+    "Operator must pass --data-url http://storage.googleapis.com/gresearch/refraw360/360_v2.zip (run_gpu_experiments.py does not hardcode a download URL by design).",
+    "Kaggle environment must be provisioned first: python 3.11.x venv, torch cu130, nerfstudio 1.1.5, gsplat 1.4.0, colmap 3.9.1, ffmpeg (kaggle/setup_gpu_env.py + kaggle/probe_gpu.py all green).",
+    "COLMAP SfM on the full Room image set may exceed T4 VRAM/time; if mapper registers < 0.5 ratio or 0 points, tune the image subset and retry (never fabricate poses)."
+  ]
+}
