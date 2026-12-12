@@ -37,6 +37,9 @@ datasets/*
 *.pth
 *.safetensors
 
+# Synthetic viewer test fixtures (clearly labeled, not reconstructions)
+!apps/web/fixtures/*.ply
+
 # Local databases & logs
 *.db
 *.sqlite

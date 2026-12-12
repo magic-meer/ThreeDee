@@ -1,11 +1,169 @@
-import { useParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, useParams } from "react-router-dom";
+import StatusBadge from "../components/status-badge";
+import { errorMessage, getProject, listDatasets, listRuns } from "../lib/api";
+import type { Dataset, Project, Run } from "../lib/api";
+import { formatDate, shortId } from "../lib/format";
 
 export default function ProjectDetail() {
   const { projectId } = useParams();
+  const [project, setProject] = useState<Project | null>(null);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!projectId) {
+      setError("Missing project id in the URL.");
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    Promise.all([getProject(projectId), listRuns(projectId), listDatasets(projectId)])
+      .then(([nextProject, nextRuns, nextDatasets]) => {
+        if (cancelled) return;
+        setProject(nextProject);
+        setRuns(nextRuns);
+        setDatasets(nextDatasets);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  if (loading) {
+    return <div className="p-6 text-gray-600">Loading project…</div>;
+  }
+
+  if (!project) {
+    return (
+      <div className="p-6">
+        <p className="rounded border border-red-300 bg-red-50 p-3 text-red-700">
+          {error ?? "Project not found."}
+        </p>
+        <Link to="/" className="mt-3 inline-block underline">
+          Back to projects
+        </Link>
+      </div>
+    );
+  }
+
   return (
-    <div className="p-6">
-      <h1 className="text-2xl font-bold mb-4">Project {projectId}</h1>
-      <p className="text-gray-600">Project detail page.</p>
+    <div className="mx-auto max-w-5xl p-6">
+      <p className="text-sm text-gray-500">
+        <Link to="/" className="underline">
+          Projects
+        </Link>{" "}
+        / {project.name}
+      </p>
+      <div className="mt-1 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">{project.name}</h1>
+          <p className="text-sm text-gray-600">
+            {project.description || "No description."}
+          </p>
+          <p className="mt-1 text-xs text-gray-500">
+            Created {formatDate(project.created_at)} · id{" "}
+            <span className="font-mono">{project.id}</span>
+          </p>
+        </div>
+        <Link
+          to={`/projects/${project.id}/upload`}
+          className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700"
+        >
+          Upload images
+        </Link>
+      </div>
+
+      {error && (
+        <p className="mt-3 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+          {error}
+        </p>
+      )}
+
+      <section className="mt-8">
+        <h2 className="mb-2 text-xl font-bold">Datasets</h2>
+        {datasets.length === 0 ? (
+          <p className="rounded border border-gray-200 p-4 text-sm text-gray-600">
+            No datasets yet. Upload images to create one.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded border border-gray-200">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 text-gray-600">
+                  <th className="px-3 py-2 font-normal">Dataset</th>
+                  <th className="px-3 py-2 font-normal">Status</th>
+                  <th className="px-3 py-2 font-normal">Images</th>
+                  <th className="px-3 py-2 font-normal">Created</th>
+                </tr>
+              </thead>
+              <tbody>
+                {datasets.map((dataset) => (
+                  <tr key={dataset.id} className="border-t border-gray-100">
+                    <td className="px-3 py-2">
+                      <span className="font-mono">{shortId(dataset.id)}</span>{" "}
+                      {dataset.name}
+                    </td>
+                    <td className="px-3 py-2">
+                      <StatusBadge status={dataset.status} />
+                    </td>
+                    <td className="px-3 py-2">{dataset.image_count}</td>
+                    <td className="px-3 py-2">{formatDate(dataset.created_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="mt-8">
+        <h2 className="mb-2 text-xl font-bold">Runs</h2>
+        {runs.length === 0 ? (
+          <p className="rounded border border-gray-200 p-4 text-sm text-gray-600">
+            No runs yet. Upload images to create a dataset and start a reconstruction run.
+          </p>
+        ) : (
+          <div className="overflow-x-auto rounded border border-gray-200">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-gray-200 text-gray-600">
+                  <th className="px-3 py-2 font-normal">Run</th>
+                  <th className="px-3 py-2 font-normal">Method</th>
+                  <th className="px-3 py-2 font-normal">Status</th>
+                  <th className="px-3 py-2 font-normal">Created</th>
+                  <th className="px-3 py-2 font-normal">Finished</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run) => (
+                  <tr key={run.id} className="border-t border-gray-100">
+                    <td className="px-3 py-2">
+                      <Link to={`/runs/${run.id}`} className="font-mono underline">
+                        {shortId(run.id)}
+                      </Link>
+                    </td>
+                    <td className="px-3 py-2 font-mono">{run.method}</td>
+                    <td className="px-3 py-2">
+                      <StatusBadge status={run.status} />
+                    </td>
+                    <td className="px-3 py-2">{formatDate(run.created_at)}</td>
+                    <td className="px-3 py-2">{formatDate(run.finished_at)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

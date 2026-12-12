@@ -1,0 +1,273 @@
+const API_PREFIX = "/api/v1";
+
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+export function isNotFound(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  return String(error);
+}
+
+async function readDetail(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    if (body && typeof body === "object" && "detail" in body) {
+      const detail = (body as { detail: unknown }).detail;
+      if (typeof detail === "string") return detail;
+      if (Array.isArray(detail)) {
+        return detail
+          .map((item) => {
+            if (item && typeof item === "object" && "msg" in item) {
+              return String((item as { msg: unknown }).msg);
+            }
+            return JSON.stringify(item);
+          })
+          .join("; ");
+      }
+      if (detail !== null && detail !== undefined) return JSON.stringify(detail);
+    }
+  } catch {
+    // Non-JSON error body; fall through to the status text.
+  }
+  return response.statusText || `HTTP ${response.status}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_PREFIX}${path}`, init);
+  } catch (error) {
+    throw new ApiError(0, `Cannot reach the API at ${API_PREFIX}: ${errorMessage(error)}`);
+  }
+  if (!response.ok) {
+    throw new ApiError(response.status, await readDetail(response));
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+function jsonRequest(method: string, body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  description: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface Dataset {
+  id: string;
+  project_id: string;
+  name: string;
+  source_type: string;
+  storage_path: string | null;
+  manifest_path: string | null;
+  status: string;
+  image_count: number;
+  width: number | null;
+  height: number | null;
+  created_at: string | null;
+}
+
+export interface UploadedFile {
+  filename: string;
+  size_bytes: number;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface UploadResult {
+  dataset_id: string;
+  uploaded: number;
+  image_count: number;
+  files: UploadedFile[];
+}
+
+export interface Run {
+  id: string;
+  project_id: string;
+  dataset_id: string;
+  method: string;
+  status: string;
+  config: Record<string, unknown>;
+  progress: Record<string, unknown>;
+  error: unknown;
+  worker_id: string | null;
+  heartbeat_at: string | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface Artifact {
+  id?: string;
+  kind?: string;
+  relative_path?: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  source?: string;
+  created_at?: string | null;
+}
+
+export interface RunLogs {
+  run_id: string;
+  logs: unknown[];
+}
+
+export interface MissingArtifact {
+  relative_path: string;
+  reason: string;
+}
+
+export interface RunArtifacts {
+  run_id: string;
+  artifacts: Artifact[];
+  missing?: MissingArtifact[];
+  warnings?: string[];
+}
+
+export interface RunMetrics {
+  run_id: string;
+  measured?: boolean;
+  metrics: unknown;
+  warnings?: string[];
+}
+
+export interface Comparison {
+  id: string;
+  title: string;
+  project_id: string;
+  run_ids: string[];
+  created_at: string | null;
+}
+
+export function listProjects(): Promise<Project[]> {
+  return request<{ projects: Project[] }>("/projects").then((body) => body.projects);
+}
+
+export function getProject(projectId: string): Promise<Project> {
+  return request<Project>(`/projects/${projectId}`);
+}
+
+export function createDataset(
+  projectId: string,
+  input: { name?: string; source_type?: string },
+): Promise<Dataset> {
+  return request<Dataset>(
+    `/projects/${projectId}/datasets`,
+    jsonRequest("POST", input),
+  );
+}
+
+export function listDatasets(projectId: string): Promise<Dataset[]> {
+  return request<{ datasets: Dataset[] }>(`/projects/${projectId}/datasets`).then(
+    (body) => body.datasets,
+  );
+}
+
+export function artifactDownloadUrl(runId: string, relativePath: string): string {
+  const encoded = relativePath.split("/").map(encodeURIComponent).join("/");
+  return `${API_PREFIX}/runs/${encodeURIComponent(runId)}/artifacts/${encoded}`;
+}
+
+export function uploadDatasetFiles(datasetId: string, files: File[]): Promise<UploadResult> {
+  const form = new FormData();
+  for (const file of files) form.append("files", file);
+  return request<UploadResult>(`/datasets/${datasetId}/files`, {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function listRuns(projectId?: string): Promise<Run[]> {
+  const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  return request<{ runs: Run[] }>(`/runs${query}`).then((body) => body.runs);
+}
+
+export function getRun(runId: string): Promise<Run> {
+  return request<Run>(`/runs/${runId}`);
+}
+
+export function createRun(
+  projectId: string,
+  input: { dataset_id: string; method: string; config: Record<string, unknown> },
+): Promise<Run> {
+  return request<Run>(`/projects/${projectId}/runs`, jsonRequest("POST", input));
+}
+
+export function cancelRun(runId: string): Promise<{ run_id: string; status: string }> {
+  return request<{ run_id: string; status: string }>(`/runs/${runId}/cancel`, {
+    method: "POST",
+  });
+}
+
+export function retryRun(runId: string): Promise<Run> {
+  return request<Run>(`/runs/${runId}/retry`, { method: "POST" });
+}
+
+export function getRunLogs(runId: string): Promise<RunLogs> {
+  return request<RunLogs>(`/runs/${runId}/logs`);
+}
+
+export function getRunArtifacts(runId: string): Promise<RunArtifacts> {
+  return request<RunArtifacts>(`/runs/${runId}/artifacts`);
+}
+
+export function getRunMetrics(runId: string): Promise<RunMetrics> {
+  return request<RunMetrics>(`/runs/${runId}/metrics`);
+}
+
+/**
+ * Download an artifact's bytes from the run's result manifest.
+ *
+ * The backend serves only artifacts listed in the run's manifest
+ * (`GET /runs/{run_id}/artifacts/{path}`), so a 404 means the path is not in the
+ * manifest (or the file is missing on disk), not that the endpoint is absent.
+ */
+export async function downloadArtifact(runId: string, relativePath: string): Promise<ArrayBuffer> {
+  let response: Response;
+  try {
+    response = await fetch(artifactDownloadUrl(runId, relativePath));
+  } catch (error) {
+    throw new ApiError(0, `Cannot reach the API at ${API_PREFIX}: ${errorMessage(error)}`);
+  }
+  if (response.ok) return response.arrayBuffer();
+  const detail = await readDetail(response);
+  if (response.status === 404) {
+    throw new ApiError(
+      404,
+      `Artifact "${relativePath}" is not in this run's result manifest (${detail}).`,
+    );
+  }
+  throw new ApiError(response.status, detail);
+}
+
+export function createComparison(input: {
+  project_id: string;
+  title?: string;
+  run_ids: string[];
+}): Promise<Comparison> {
+  return request<Comparison>("/comparisons", jsonRequest("POST", input));
+}
+
+export function getComparison(comparisonId: string): Promise<Comparison> {
+  return request<Comparison>(`/comparisons/${encodeURIComponent(comparisonId)}`);
+}
