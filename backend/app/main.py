@@ -14,8 +14,15 @@ from backend.app.api.routes import (
     system,
 )
 from backend.app.api.websocket import router as websocket_router
+from backend.app.db.session import init_db
 
 app = FastAPI(title="Scene Reconstruction API", version="0.1.0")
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    """Initialize the database (engine, WAL, foreign keys, tables)."""
+    init_db()
 
 app.add_middleware(
     CORSMiddleware,

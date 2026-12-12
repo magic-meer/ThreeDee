@@ -1,0 +1,608 @@
+"""Tests for run status, logs, artifacts, metrics, and the WebSocket stream."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app.api import websocket as websocket_module
+from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
+from backend.app.db.session import get_session, init_db
+from backend.app.main import app
+
+
+@pytest.fixture
+def storage(tmp_path, monkeypatch):
+    root = tmp_path / "storage"
+    root.mkdir()
+    monkeypatch.setenv("STORAGE_ROOT", str(root))
+    return root
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    url = f"sqlite:///{tmp_path / 'runs_test.db'}"
+    monkeypatch.setenv("DATABASE_URL", url)
+    init_db(url)
+    return url
+
+
+@pytest.fixture
+def client(db, storage):
+    test_client = TestClient(app)
+    yield test_client
+    test_client.close()
+
+
+def _seed_run(
+    *,
+    run_id: str = "run-1",
+    status: str = "TRAINING",
+    heartbeat_at: datetime | None = None,
+    log_path: str | None = None,
+    output_path: str | None = None,
+    manifest_path: str | None = None,
+    progress: dict | None = None,
+    error: dict | None = None,
+) -> None:
+    session = get_session()
+    try:
+        if session.get(Project, "proj-1") is None:
+            session.add(Project(id="proj-1", name="Project"))
+            session.add(
+                Dataset(id="ds-1", project_id="proj-1", name="Dataset", source_type="images")
+            )
+        session.add(
+            Run(
+                id=run_id,
+                project_id="proj-1",
+                dataset_id="ds-1",
+                method="mock",
+                status=status,
+                config_json="{}",
+                log_path=log_path,
+                output_path=output_path,
+                result_manifest_path=manifest_path,
+                progress_json=json.dumps(progress) if progress is not None else None,
+                error_json=json.dumps(error) if error is not None else None,
+                worker_id="worker-1" if heartbeat_at is not None else None,
+                heartbeat_at=heartbeat_at,
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+
+def _write_log(storage, lines: int = 10):
+    path = storage / "runs" / "run-1" / "logs" / "run.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(f"line {i}" for i in range(1, lines + 1)) + "\n", encoding="utf-8")
+    return path
+
+
+def _write_manifest(storage, manifest: dict):
+    output = storage / "runs" / "run-1"
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / "result_manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return output, path
+
+
+@pytest.mark.parametrize("suffix", ["logs", "artifacts", "metrics"])
+def test_unknown_run_404(client, suffix):
+    assert client.get(f"/api/v1/runs/nope/{suffix}").status_code == 404
+
+
+def test_logs_tail_returns_last_lines(client, storage):
+    _seed_run(log_path=str(_write_log(storage, lines=10)))
+
+    response = client.get("/api/v1/runs/run-1/logs", params={"tail": 3})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["logs"] == ["line 8", "line 9", "line 10"]
+    assert body["truncated"] is True
+
+    full = client.get("/api/v1/runs/run-1/logs").json()
+    assert len(full["logs"]) == 10
+    assert full["truncated"] is False
+
+
+def test_logs_tail_is_byte_bounded(client, storage, monkeypatch):
+    from backend.app.api.routes import runs as runs_module
+
+    monkeypatch.setattr(runs_module, "MAX_TAIL_BYTES", 128)
+    path = storage / "runs" / "run-1" / "logs" / "run.log"
+    path.parent.mkdir(parents=True)
+    path.write_text("x" * 4096 + "\nlast line\n", encoding="utf-8")
+    _seed_run(log_path=str(path))
+
+    body = client.get("/api/v1/runs/run-1/logs", params={"tail": 5}).json()
+    assert body["logs"] == ["last line"]
+    assert body["truncated"] is True
+
+
+def test_logs_missing_file_404(client, storage):
+    _seed_run(log_path=str(storage / "runs" / "run-1" / "logs" / "run.log"))
+    response = client.get("/api/v1/runs/run-1/logs")
+    assert response.status_code == 404
+    assert "Log file" in response.json()["detail"]
+
+
+def test_logs_without_log_path_404(client):
+    _seed_run()
+    assert client.get("/api/v1/runs/run-1/logs").status_code == 404
+
+
+def test_logs_reject_path_outside_storage(client, storage):
+    secret = storage.parent / "secret.log"
+    secret.write_text("do not serve", encoding="utf-8")
+    _seed_run(log_path=str(storage / ".." / "secret.log"))
+
+    response = client.get("/api/v1/runs/run-1/logs")
+    assert response.status_code == 400
+    assert "STORAGE_ROOT" in response.json()["detail"]
+    assert "do not serve" not in response.text
+
+
+def test_logs_reject_relative_traversal(client):
+    _seed_run(log_path="../../etc/passwd")
+    assert client.get("/api/v1/runs/run-1/logs").status_code == 400
+
+
+def test_artifacts_reports_real_files_and_missing(client, storage):
+    output = storage / "runs" / "run-1"
+    existing = output / "renders" / "frame.png"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"png-bytes")
+    manifest = {
+        "schema_version": "1.0",
+        "job_id": "run-1",
+        "method": "mock",
+        "status": "completed",
+        "artifacts": [
+            {"kind": "render", "relative_path": "renders/frame.png"},
+            {"kind": "checkpoint", "relative_path": "checkpoints/model.ckpt"},
+        ],
+    }
+    manifest_path = output / "result_manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    session = get_session()
+    try:
+        session.add(
+            Artifact(run_id="run-1", kind="render", relative_path="renders/frame.png")
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get("/api/v1/runs/run-1/artifacts").json()
+    assert [item["relative_path"] for item in body["artifacts"]] == ["renders/frame.png"]
+    assert body["artifacts"][0]["size_bytes"] == len(b"png-bytes")
+    assert body["missing"] == [
+        {"relative_path": "checkpoints/model.ckpt", "reason": "missing"}
+    ]
+    assert any("model.ckpt" in warning for warning in body["warnings"])
+
+
+def test_artifacts_without_manifest_returns_empty_with_warning(client, storage):
+    _seed_run()
+    body = client.get("/api/v1/runs/run-1/artifacts").json()
+    assert body["artifacts"] == []
+    assert body["missing"] == []
+    assert any("No result manifest" in warning for warning in body["warnings"])
+
+
+def test_metrics_unmeasured_without_manifest(client):
+    _seed_run()
+    body = client.get("/api/v1/runs/run-1/metrics").json()
+    assert body["measured"] is False
+    assert body["metrics"] == {}
+
+
+def test_metric_without_value_stays_unmeasured(client):
+    _seed_run()
+    session = get_session()
+    try:
+        session.add(Metric(run_id="run-1", name="psnr", value=None, unit="dB"))
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get("/api/v1/runs/run-1/metrics").json()
+    assert body["measured"] is False
+    assert body["metrics"]["psnr"]["value"] is None
+
+
+def test_metrics_from_manifest_and_table(client, storage):
+    output, manifest_path = _write_manifest(
+        storage,
+        {
+            "schema_version": "1.0",
+            "job_id": "run-1",
+            "method": "mock",
+            "status": "completed",
+            "metrics": {
+                "psnr": {"name": "psnr", "value": 24.5, "unit": "dB", "split": "eval"}
+            },
+        },
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    session = get_session()
+    try:
+        session.add(Metric(run_id="run-1", name="peak_ram_bytes", value=1234.0, unit="bytes"))
+        session.commit()
+    finally:
+        session.close()
+
+    body = client.get("/api/v1/runs/run-1/metrics").json()
+    assert body["measured"] is True
+    assert body["metrics"]["psnr"]["value"] == 24.5
+    assert body["metrics"]["psnr"]["source"] == "manifest"
+    assert body["metrics"]["peak_ram_bytes"]["value"] == 1234.0
+
+
+def test_run_detail_worker_alive(client):
+    _seed_run(status="TRAINING", heartbeat_at=datetime.now(timezone.utc))
+    body = client.get("/api/v1/runs/run-1").json()
+    assert body["worker_alive"] is True
+    assert body["heartbeat_age_seconds"] is not None
+
+
+def test_run_detail_worker_dead_when_heartbeat_stale(client):
+    _seed_run(
+        status="TRAINING",
+        heartbeat_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+    )
+    body = client.get("/api/v1/runs/run-1").json()
+    assert body["worker_alive"] is False
+    assert body["heartbeat_age_seconds"] >= 600
+
+
+def test_run_detail_terminal_run_not_alive(client):
+    _seed_run(status="COMPLETED", heartbeat_at=datetime.now(timezone.utc))
+    assert client.get("/api/v1/runs/run-1").json()["worker_alive"] is False
+
+
+def test_run_detail_includes_progress_error_and_timestamps(client):
+    _seed_run(
+        status="FAILED",
+        heartbeat_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+        progress={"stage": "training", "elapsed_seconds": 3.5},
+        error={"code": "ENGINE_EXIT", "message": "engine exited with code 1"},
+    )
+    body = client.get("/api/v1/runs/run-1").json()
+    assert body["progress"] == {"stage": "training", "elapsed_seconds": 3.5}
+    assert body["error"]["code"] == "ENGINE_EXIT"
+    assert body["created_at"] is not None
+
+
+def test_websocket_snapshot_then_status_and_progress_events(client, monkeypatch):
+    monkeypatch.setattr(websocket_module, "WS_POLL_SECONDS", 0.05)
+    _seed_run(
+        status="TRAINING",
+        heartbeat_at=datetime.now(timezone.utc),
+        progress={"stage": "training"},
+    )
+
+    with client.websocket_connect("/api/v1/ws/runs/run-1") as ws:
+        snapshot = ws.receive_json()
+        assert snapshot["type"] == "snapshot"
+        assert snapshot["run"]["status"] == "TRAINING"
+        assert snapshot["run"]["progress"] == {"stage": "training"}
+
+        session = get_session()
+        try:
+            session.get(Run, "run-1").status = "COMPLETED"
+            session.commit()
+        finally:
+            session.close()
+
+        update = ws.receive_json()
+        assert update["type"] == "update"
+        assert update["event"] == "status_changed"
+        assert update["run"]["status"] == "COMPLETED"
+
+        session = get_session()
+        try:
+            session.get(Run, "run-1").progress_json = json.dumps({"stage": "evaluating"})
+            session.commit()
+        finally:
+            session.close()
+
+        progress = ws.receive_json()
+        assert progress["event"] == "progress"
+        assert progress["run"]["progress"] == {"stage": "evaluating"}
+
+
+def test_websocket_unknown_run_is_rejected(client):
+    with client.websocket_connect("/api/v1/ws/runs/nope") as ws:
+        message = ws.receive_json()
+    assert message["type"] == "error"
+    assert message["error"] == "Run not found"
+
+
+def _seed_artifact_run(storage, artifacts: list[dict], files: dict[str, bytes] | None = None):
+    output = storage / "runs" / "run-1"
+    for relative, data in (files or {}).items():
+        path = output / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    output.mkdir(parents=True, exist_ok=True)
+    manifest_path = output / "result_manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "schema_version": "1.0",
+                "job_id": "run-1",
+                "method": "mock",
+                "status": "completed",
+                "artifacts": artifacts,
+            }
+        ),
+        encoding="utf-8",
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+    return output
+
+
+def test_artifact_download_returns_bytes(client, storage):
+    _seed_artifact_run(
+        storage,
+        [{"kind": "render", "relative_path": "renders/frame.png", "mime_type": "image/png"}],
+        {"renders/frame.png": b"png-bytes"},
+    )
+
+    response = client.get("/api/v1/runs/run-1/artifacts/renders/frame.png")
+    assert response.status_code == 200
+    assert response.content == b"png-bytes"
+    assert response.headers["content-type"] == "image/png"
+    assert "frame.png" in response.headers["content-disposition"]
+
+
+def test_artifact_download_media_type_from_kind(client, storage):
+    _seed_artifact_run(
+        storage,
+        [
+            {"kind": "config", "relative_path": "config.json"},
+            {"kind": "checkpoint", "relative_path": "checkpoints/model.ckpt"},
+        ],
+        {"config.json": b"{}", "checkpoints/model.ckpt": b"ckpt"},
+    )
+
+    config = client.get("/api/v1/runs/run-1/artifacts/config.json")
+    assert config.headers["content-type"].startswith("application/json")
+
+    checkpoint = client.get("/api/v1/runs/run-1/artifacts/checkpoints/model.ckpt")
+    assert checkpoint.status_code == 200
+    assert checkpoint.headers["content-type"] == "application/octet-stream"
+
+
+def test_artifact_download_unknown_artifact_or_run_404(client, storage):
+    _seed_artifact_run(
+        storage,
+        [{"kind": "render", "relative_path": "renders/frame.png"}],
+        {"renders/frame.png": b"png-bytes"},
+    )
+
+    assert client.get("/api/v1/runs/run-1/artifacts/renders/other.png").status_code == 404
+    assert client.get("/api/v1/runs/nope/artifacts/renders/frame.png").status_code == 404
+
+
+def test_artifact_download_rejects_traversal(client, storage):
+    secret = storage.parent / "secret.txt"
+    secret.write_text("do not serve", encoding="utf-8")
+    _seed_artifact_run(storage, [{"kind": "other", "relative_path": "../secret.txt"}])
+
+    response = client.get("/api/v1/runs/run-1/artifacts/%2E%2E%2Fsecret.txt")
+    assert response.status_code == 400
+    assert "do not serve" not in response.text
+
+
+def test_artifact_download_rejects_symlink_escape(client, storage):
+    outside = storage.parent / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("do not serve", encoding="utf-8")
+    output = storage / "runs" / "run-1"
+    output.mkdir(parents=True)
+    (output / "link").symlink_to(outside)
+
+    _seed_artifact_run(
+        storage,
+        [{"kind": "other", "relative_path": "link/secret.txt"}],
+    )
+
+    response = client.get("/api/v1/runs/run-1/artifacts/link/secret.txt")
+    assert response.status_code == 400
+    assert "do not serve" not in response.text
+
+
+def test_artifact_name_validation_rejects_absolute_and_nul():
+    from fastapi import HTTPException
+
+    from backend.app.api.routes.runs import _validate_artifact_name
+
+    for bad in ("/etc/passwd", "../outside", "renders/../../outside", "bad\x00name", ""):
+        with pytest.raises(HTTPException) as excinfo:
+            _validate_artifact_name(bad)
+        assert excinfo.value.status_code == 400
+    _validate_artifact_name("renders/frame.png")
+
+
+@pytest.mark.parametrize(
+    "status", ["COMPLETED", "FAILED", "CANCELLED", "PENDING_GPU_VALIDATION"]
+)
+def test_cancel_terminal_run_conflicts_and_keeps_status(client, status):
+    _seed_run(status=status)
+
+    response = client.post("/api/v1/runs/run-1/cancel")
+    assert response.status_code == 409
+    assert client.get("/api/v1/runs/run-1").json()["status"] == status
+
+
+def test_cancel_active_run_requests_cancellation(client):
+    _seed_run(status="TRAINING")
+
+    response = client.post("/api/v1/runs/run-1/cancel")
+    assert response.status_code == 200
+    assert response.json()["status"] == "CANCELLING"
+    assert client.get("/api/v1/runs/run-1").json()["status"] == "CANCELLING"
+
+
+@pytest.mark.parametrize(
+    ("column", "key"),
+    [("config_json", "config"), ("progress_json", "progress"), ("error_json", "error")],
+)
+def test_corrupt_json_columns_degrade_instead_of_500(client, column, key):
+    _seed_run()
+    session = get_session()
+    try:
+        setattr(session.get(Run, "run-1"), column, "{not json")
+        session.commit()
+    finally:
+        session.close()
+
+    assert client.get("/api/v1/runs").status_code == 200
+    detail = client.get("/api/v1/runs/run-1")
+    assert detail.status_code == 200
+    assert detail.json()[key] == "{not json"
+
+
+def test_malformed_manifest_shapes_do_not_500(client, storage):
+    output, manifest_path = _write_manifest(
+        storage,
+        {
+            "artifacts": 42,
+            "evaluation_report": ["not", "an", "object"],
+            "metrics": ["not", "a", "dict"],
+        },
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    artifacts = client.get("/api/v1/runs/run-1/artifacts")
+    assert artifacts.status_code == 200
+    assert artifacts.json()["artifacts"] == []
+    assert any("not a list" in warning for warning in artifacts.json()["warnings"])
+
+    metrics = client.get("/api/v1/runs/run-1/metrics")
+    assert metrics.status_code == 200
+    assert metrics.json()["measured"] is False
+
+
+def test_oversized_manifest_degrades_with_warning(client, storage, monkeypatch):
+    from backend.app.api.routes import runs as runs_module
+
+    monkeypatch.setattr(runs_module, "MAX_MANIFEST_BYTES", 64)
+    output, manifest_path = _write_manifest(
+        storage,
+        {
+            "artifacts": [{"relative_path": "renders/frame.png"}],
+            "metrics": {"psnr": {"name": "psnr", "value": 1.0}},
+        },
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    artifacts = client.get("/api/v1/runs/run-1/artifacts")
+    assert artifacts.status_code == 200
+    assert artifacts.json()["artifacts"] == []
+    assert any("exceeds" in warning for warning in artifacts.json()["warnings"])
+
+    metrics = client.get("/api/v1/runs/run-1/metrics")
+    assert metrics.status_code == 200
+    assert metrics.json()["measured"] is False
+    assert any("exceeds" in warning for warning in metrics.json()["warnings"])
+
+
+@pytest.mark.parametrize("value", ["24.5", "not-a-number", True])
+def test_non_numeric_metric_is_not_measured(client, storage, value):
+    output, manifest_path = _write_manifest(
+        storage, {"metrics": {"psnr": {"name": "psnr", "value": value}}}
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    body = client.get("/api/v1/runs/run-1/metrics").json()
+    assert body["measured"] is False
+
+
+@pytest.mark.parametrize("bad_id", [{"a": 1}, ["x"], "", "../escape", 7])
+def test_create_run_rejects_invalid_id(client, bad_id):
+    _seed_run()
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs", json={"dataset_id": "ds-1", "id": bad_id}
+    )
+    assert response.status_code == 422
+
+
+def test_create_run_accepts_safe_custom_id(client):
+    _seed_run()
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs", json={"dataset_id": "ds-1", "id": "run-2"}
+    )
+    assert response.status_code == 200
+    assert response.json()["id"] == "run-2"
+
+
+def test_websocket_error_only_change_event(client, monkeypatch):
+    monkeypatch.setattr(websocket_module, "WS_POLL_SECONDS", 0.05)
+    _seed_run(status="FAILED", heartbeat_at=datetime.now(timezone.utc))
+
+    with client.websocket_connect("/api/v1/ws/runs/run-1") as ws:
+        assert ws.receive_json()["type"] == "snapshot"
+
+        session = get_session()
+        try:
+            session.get(Run, "run-1").error_json = json.dumps({"code": "ENGINE_EXIT"})
+            session.commit()
+        finally:
+            session.close()
+
+        update = ws.receive_json()
+        assert update["event"] == "error"
+        assert update["run"]["error"] == {"code": "ENGINE_EXIT"}
+
+
+def test_worker_alive_boundary_excludes_exactly_sixty_seconds(client, monkeypatch):
+    from backend.app.api.routes import runs as runs_module
+
+    fixed = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed
+
+    monkeypatch.setattr(runs_module, "datetime", FixedDatetime)
+    _seed_run(status="TRAINING", heartbeat_at=fixed - timedelta(seconds=60))
+
+    body = client.get("/api/v1/runs/run-1").json()
+    assert body["heartbeat_age_seconds"] == 60.0
+    assert body["worker_alive"] is False
+
+    _seed_run(
+        run_id="run-2", status="TRAINING", heartbeat_at=fixed - timedelta(seconds=59)
+    )
+    body = client.get("/api/v1/runs/run-2").json()
+    assert body["heartbeat_age_seconds"] == 59.0
+    assert body["worker_alive"] is True
+
+
+def test_artifacts_directory_reports_not_a_file(client, storage):
+    output = storage / "runs" / "run-1"
+    (output / "renders").mkdir(parents=True)
+    manifest_path = output / "result_manifest.json"
+    manifest_path.write_text(
+        json.dumps({"artifacts": [{"kind": "render", "relative_path": "renders"}]}),
+        encoding="utf-8",
+    )
+    _seed_run(output_path=str(output), manifest_path=str(manifest_path), status="COMPLETED")
+
+    body = client.get("/api/v1/runs/run-1/artifacts").json()
+    assert body["missing"] == [{"relative_path": "renders", "reason": "not_a_file"}]
