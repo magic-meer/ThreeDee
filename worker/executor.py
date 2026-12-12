@@ -3,22 +3,32 @@
 from __future__ import annotations
 
 import os
-import subprocess
-from pathlib import Path
-from typing import Any
+from typing import Any, Callable
+
+from worker.process_runner import ProcessRunner
 
 
 class JobExecutor:
-    """Launch the scene-engine CLI as a subprocess with shell=False."""
+    """Launch the scene-engine CLI as a subprocess with ``shell=False``."""
 
-    def run_engine(self, job: dict[str, Any], engine_cmd: list[str]) -> int:
-        """Run the engine command for a job."""
-        env = {**os.environ}
-        result = subprocess.run(
+    def __init__(self) -> None:
+        self.runner = ProcessRunner()
+
+    def run_engine(
+        self,
+        engine_cmd: list[str],
+        env: dict[str, str] | None = None,
+        log_path: str | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Run the engine command for a job, streaming output to ``log_path``.
+
+        ``env`` is layered on top of the current environment. Always ``shell=False``.
+        """
+        resolved_env = {**os.environ, **(env or {})}
+        return self.runner.run(
             engine_cmd,
-            shell=False,
-            capture_output=True,
-            text=True,
-            env=env,
+            env=resolved_env,
+            log_path=log_path,
+            cancel_check=cancel_check,
         )
-        return result.returncode
