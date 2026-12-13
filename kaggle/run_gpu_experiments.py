@@ -28,12 +28,15 @@ import json
 import math
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -885,6 +888,18 @@ def _export_transforms_fallback(colmap_output_dir: Path, images_dir: Path, datas
 # ---------------------------------------------------------------------------
 # Training / eval / export
 # ---------------------------------------------------------------------------
+_LOG_TAIL_LINES = 200
+
+
+def _pump_stream(stream: Any, path: Path, tail: deque[str]) -> None:
+    """Append a child pipe to ``path`` line by line (flushed) and keep a bounded tail."""
+    with open(path, "w", encoding="utf-8", errors="replace") as handle:
+        for line in stream:
+            handle.write(line)
+            handle.flush()
+            tail.append(line)
+
+
 def _run_command(
     command: list[str],
     env: dict[str, str],
@@ -892,30 +907,52 @@ def _run_command(
     stderr_path: Path,
     timeout: int,
 ) -> subprocess.CompletedProcess:
-    """Run a subprocess with argument lists (shell=False), capturing stdout/stderr to files."""
+    """Run a subprocess (shell=False), streaming stdout/stderr to files as it runs.
+
+    On timeout the whole process group is killed and ``subprocess.TimeoutExpired``
+    is raised with the captured output tails attached.
+    """
     stdout_path.parent.mkdir(parents=True, exist_ok=True)
     stderr_path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             command,
-            shell=False,
-            check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            errors="replace",
+            shell=False,
             env={**os.environ, **env},
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired as exc:
-        stdout_path.write_text((exc.stdout or b"").decode("utf-8", "replace") if exc.stdout else "")
-        stderr_path.write_text((exc.stderr or b"").decode("utf-8", "replace") if exc.stderr else "")
+    except OSError as exc:
+        stdout_path.write_text("", encoding="utf-8")
+        stderr_path.write_text(str(exc) or type(exc).__name__, encoding="utf-8")
         raise
-    except (OSError, subprocess.SubprocessError) as exc:
-        stdout_path.write_text("")
-        stderr_path.write_text(str(exc) or type(exc).__name__)
-        raise
-    stdout_path.write_text(result.stdout or "")
-    stderr_path.write_text(result.stderr or "")
-    return result
+    assert process.stdout is not None and process.stderr is not None
+    stdout_tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
+    stderr_tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
+    readers = [
+        threading.Thread(target=_pump_stream, args=(process.stdout, stdout_path, stdout_tail), daemon=True),
+        threading.Thread(target=_pump_stream, args=(process.stderr, stderr_path, stderr_tail), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        raise subprocess.TimeoutExpired(
+            command, timeout, output="".join(stdout_tail), stderr="".join(stderr_tail)
+        ) from None
+    finally:
+        for reader in readers:
+            reader.join(timeout=10)
+    return subprocess.CompletedProcess(command, returncode, "".join(stdout_tail), "".join(stderr_tail))
 
 
 def run_training(
@@ -942,6 +979,8 @@ def run_training(
         str(output_dir),
         "--max-num-iterations",
         str(iterations),
+        "--vis",
+        "tensorboard",
     ]
     command.extend(extra_args)
     env = {"CUDA_VISIBLE_DEVICES": str(physical_gpu)}
@@ -1097,6 +1136,11 @@ def run_experiment(
     run_id = f"phase1_5-{scene}-{method}-{subset_tag}-{uuid.uuid4().hex[:8]}"
     run_dir = runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
+    print(
+        f"[experiment] start method={method} subset={subset_tag} gpu={physical_gpu} "
+        f"iterations={iterations} run_id={run_id}",
+        flush=True,
+    )
 
     started_at = _now_iso()
     status = "failed"
@@ -1264,6 +1308,11 @@ def run_experiment(
     }
     entry["subset_size"] = _subset_image_count(dataset_dir, subset_tag) if dataset_dir is not None else None
 
+    print(
+        f"[experiment] end method={method} subset={subset_tag} gpu={physical_gpu} "
+        f"status={status} duration={duration_seconds}s",
+        flush=True,
+    )
     _append_ledger(ledger_path, ledger, entry)
     return entry
 

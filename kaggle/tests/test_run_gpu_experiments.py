@@ -1,0 +1,94 @@
+"""Tests for the streaming subprocess helper in kaggle/run_gpu_experiments.py."""
+
+from __future__ import annotations
+
+import importlib.util
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "run_gpu_experiments.py"
+
+
+def _load_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("run_gpu_experiments", MODULE_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+run_gpu_experiments = _load_module()
+
+
+def _fake_command(body: str) -> list[str]:
+    return [sys.executable, "-u", "-c", body]
+
+
+def _wait_for(path: Path, needle: str, deadline_seconds: float = 10.0) -> str:
+    deadline = time.monotonic() + deadline_seconds
+    while time.monotonic() < deadline:
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        if needle in text:
+            return text
+        time.sleep(0.02)
+    raise AssertionError(f"{needle!r} never appeared in {path}")
+
+
+def test_run_command_streams_to_files_while_process_runs(tmp_path: Path) -> None:
+    stdout_path = tmp_path / "logs" / "stdout.log"
+    stderr_path = tmp_path / "logs" / "stderr.log"
+    body = (
+        "import sys, time\n"
+        "for i in range(3):\n"
+        "    print(f'line-{i}', flush=True)\n"
+        "    print(f'err-{i}', file=sys.stderr, flush=True)\n"
+        "    time.sleep(0.8)\n"
+    )
+    held: dict[str, subprocess.CompletedProcess] = {}
+    worker = threading.Thread(
+        target=lambda: held.update(
+            result=run_gpu_experiments._run_command(
+                _fake_command(body), {}, stdout_path, stderr_path, timeout=30
+            )
+        )
+    )
+    worker.start()
+    try:
+        _wait_for(stdout_path, "line-0")
+        assert worker.is_alive(), "first line was only written after the process exited"
+    finally:
+        worker.join(timeout=30)
+    assert not worker.is_alive()
+    result = held["result"]
+    assert result.returncode == 0
+    assert "line-0" in result.stdout and "line-2" in result.stdout
+    assert "err-0" in result.stderr and "err-2" in result.stderr
+    assert stdout_path.read_text(encoding="utf-8").count("line-") == 3
+    assert stderr_path.read_text(encoding="utf-8").count("err-") == 3
+
+
+def test_run_command_timeout_kills_process_and_keeps_tail(tmp_path: Path) -> None:
+    stdout_path = tmp_path / "stdout.log"
+    stderr_path = tmp_path / "stderr.log"
+    body = (
+        "import sys, time\n"
+        "for i in range(3):\n"
+        "    print(f'line-{i}', flush=True)\n"
+        "    print(f'err-{i}', file=sys.stderr, flush=True)\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as excinfo:
+        run_gpu_experiments._run_command(_fake_command(body), {}, stdout_path, stderr_path, timeout=1)
+    elapsed = time.monotonic() - started
+    assert elapsed < 15, f"timeout did not kill the process group (took {elapsed:.1f}s)"
+    assert "line-2" in (excinfo.value.stdout or "")
+    assert "err-2" in (excinfo.value.stderr or "")
+    assert "line-2" in stdout_path.read_text(encoding="utf-8")
+    assert "err-2" in stderr_path.read_text(encoding="utf-8")
