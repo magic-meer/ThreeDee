@@ -999,6 +999,11 @@ def run_training(
         "--vis",
         "tensorboard",
     ]
+    if method == "splatfacto":
+        # splatfacto's dataparser loads 3D points by default; with colmap/sparse/0
+        # present and no ply_file_path it prompts interactively (impossible in a
+        # notebook), so use the documented random point-cloud init instead.
+        command.extend(["--pipeline.datamanager.dataparser.load-3d-points", "False"])
     command.extend(extra_args)
     env = _subprocess_env(physical_gpu)
 
@@ -1322,6 +1327,7 @@ def run_experiment(
         "checked_at": checked_at,
         "tinycudann_available": tinycudann_available,
         "mlp_fallback_used": bool(method == "nerfacto" and not tinycudann_available),
+        "init": "random_point_cloud" if method == "splatfacto" else None,
     }
     entry["subset_size"] = _subset_image_count(dataset_dir, subset_tag) if dataset_dir is not None else None
 

@@ -159,3 +159,35 @@ def test_run_training_passes_build_caps_to_child(
     assert captured["env"]["MAX_JOBS"] == "2"
     assert captured["env"]["TORCH_CUDA_ARCH_LIST"] == "7.5"
     assert captured["env"]["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+
+
+@pytest.mark.parametrize("method", ["splatfacto", "nerfacto"])
+def test_run_training_disables_3d_point_loading_only_for_splatfacto(
+    method: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    captured: dict[str, list[str]] = {}
+
+    def fake_run_command(command, env, stdout_path, stderr_path, timeout):
+        captured["command"] = command
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    class FakeSampler:
+        def __init__(self, interval_seconds: float) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> dict[int, int]:
+            return {}
+
+    monkeypatch.setattr(run_gpu_experiments, "_run_command", fake_run_command)
+    monkeypatch.setattr(run_gpu_experiments, "GpuMemorySampler", FakeSampler)
+    run_gpu_experiments.run_training(method, tmp_path, tmp_path / "out", 1, 0, [], timeout=10)
+    command = captured["command"]
+    flag = "--pipeline.datamanager.dataparser.load-3d-points"
+    if method == "splatfacto":
+        index = command.index(flag)
+        assert command[index + 1] == "False"
+    else:
+        assert flag not in command
