@@ -1315,6 +1315,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    # Running this script with the GPU venv's python does not put its bin/ on PATH,
+    # so ns-train/ns-eval/ns-export would be reported missing. Prepend it.
+    os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"
+
     parser = build_parser()
     args = parser.parse_args()
 
