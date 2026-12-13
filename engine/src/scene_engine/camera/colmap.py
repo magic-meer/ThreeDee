@@ -184,6 +184,10 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
     sparse_dir = destination / "sparse"
     sparse_dir.mkdir(parents=True, exist_ok=True)
 
+    # Headless hosts have no OpenGL context; GPU SIFT aborts there, so fall back to CPU SIFT.
+    sift_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftExtraction.use_gpu", "0"]
+    matching_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftMatching.use_gpu", "0"]
+
     logs: list[str] = []
     logs.append(
         _run_colmap(
@@ -198,6 +202,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
                 "OPENCV",
                 "--ImageReader.single_camera",
                 "1",
+                *sift_gpu_args,
             ],
             "feature_extractor",
         )
@@ -209,6 +214,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
                 "exhaustive_matcher",
                 "--database_path",
                 str(database_path),
+                *matching_gpu_args,
             ],
             "exhaustive_matcher",
         )
