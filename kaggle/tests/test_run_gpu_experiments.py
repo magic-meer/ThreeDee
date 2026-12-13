@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
 import sys
 import threading
@@ -94,7 +95,7 @@ def test_run_command_timeout_kills_process_and_keeps_tail(tmp_path: Path) -> Non
     assert "err-2" in stderr_path.read_text(encoding="utf-8")
 
 
-BUILD_ENV_VARS = ("MAX_JOBS", "TORCH_CUDA_ARCH_LIST", "CMAKE_BUILD_PARALLEL_LEVEL")
+BUILD_ENV_VARS = ("MAX_JOBS", "TORCH_CUDA_ARCH_LIST", "CMAKE_BUILD_PARALLEL_LEVEL", "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD")
 
 
 def _clear_build_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -109,16 +110,19 @@ def test_subprocess_env_defaults_cap_the_build(monkeypatch: pytest.MonkeyPatch) 
     assert env["MAX_JOBS"] == "2"
     assert env["TORCH_CUDA_ARCH_LIST"] == "7.5"
     assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+    assert env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] == "1"
 
 
 def test_subprocess_env_keeps_preset_values(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAX_JOBS", "8")
     monkeypatch.setenv("TORCH_CUDA_ARCH_LIST", "7.5 8.0")
     monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "3")
+    monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "0")
     env = run_gpu_experiments._subprocess_env(0)
     assert env["MAX_JOBS"] == "8"
     assert env["TORCH_CUDA_ARCH_LIST"] == "7.5 8.0"
     assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == "3"
+    assert env["TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD"] == "0"
 
 
 def test_subprocess_env_cmake_follows_preset_max_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -162,7 +166,7 @@ def test_run_training_passes_build_caps_to_child(
 
 
 @pytest.mark.parametrize("method", ["splatfacto", "nerfacto"])
-def test_run_training_disables_3d_point_loading_only_for_splatfacto(
+def test_run_training_does_not_disable_3d_point_loading(
     method: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     captured: dict[str, list[str]] = {}
@@ -184,10 +188,21 @@ def test_run_training_disables_3d_point_loading_only_for_splatfacto(
     monkeypatch.setattr(run_gpu_experiments, "_run_command", fake_run_command)
     monkeypatch.setattr(run_gpu_experiments, "GpuMemorySampler", FakeSampler)
     run_gpu_experiments.run_training(method, tmp_path, tmp_path / "out", 1, 0, [], timeout=10)
-    command = captured["command"]
-    flag = "--pipeline.datamanager.dataparser.load-3d-points"
-    if method == "splatfacto":
-        index = command.index(flag)
-        assert command[index + 1] == "False"
-    else:
-        assert flag not in command
+    assert "--pipeline.datamanager.dataparser.load-3d-points" not in captured["command"]
+
+
+def test_point_cloud_init_with_ply_file_path(tmp_path: Path) -> None:
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "transforms.json").write_text(
+        json.dumps({"frames": [], "ply_file_path": "sparse_pc.ply"}), encoding="utf-8"
+    )
+    assert run_gpu_experiments._point_cloud_init(dataset) == "colmap_sparse_points"
+
+
+def test_point_cloud_init_without_ply_file_path(tmp_path: Path) -> None:
+    dataset = tmp_path / "data"
+    dataset.mkdir()
+    (dataset / "transforms.json").write_text(json.dumps({"frames": []}), encoding="utf-8")
+    assert run_gpu_experiments._point_cloud_init(dataset) == "random_point_cloud"
+    assert run_gpu_experiments._point_cloud_init(tmp_path / "missing") == "random_point_cloud"

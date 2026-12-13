@@ -685,6 +685,15 @@ def _prepare_dataset(
     ]
     subset_transforms = {k: v for k, v in full_transforms.items() if k != "frames"}
     subset_transforms["frames"] = subset_frames
+    # transforms.json paths are dataset-relative, so the subset needs its own copy of
+    # the point cloud (or no reference at all) for splatfacto to load it.
+    ply_name = subset_transforms.get("ply_file_path")
+    if isinstance(ply_name, str) and ply_name:
+        source_ply = data_dir / ply_name
+        if source_ply.is_file():
+            shutil.copy2(source_ply, subset_dir / ply_name)
+        else:
+            subset_transforms.pop("ply_file_path")
     (subset_dir / "transforms.json").write_text(json.dumps(subset_transforms, indent=2), encoding="utf-8")
 
     subset_manifest = {
@@ -907,6 +916,11 @@ def _subprocess_env(physical_gpu: int) -> dict[str, str]:
     default MAX_JOBS (= vCPU count) and multi-arch codegen that build exhausts Kaggle's
     30 GB RAM, so default to 2 jobs for one arch (Tesla T4 = sm_75). Values already set
     in this process's environment win.
+
+    TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD restores the trusted-checkpoint behavior of
+    ``torch.load``: PyTorch >= 2.6 defaults to ``weights_only=True``, which rejects the
+    numpy scalars stored in nerfstudio checkpoints (ns-eval/ns-export). Our checkpoints
+    are produced by our own runs.
     """
     max_jobs = os.environ.get("MAX_JOBS") or "2"
     return {
@@ -914,6 +928,7 @@ def _subprocess_env(physical_gpu: int) -> dict[str, str]:
         "MAX_JOBS": max_jobs,
         "TORCH_CUDA_ARCH_LIST": os.environ.get("TORCH_CUDA_ARCH_LIST") or "7.5",
         "CMAKE_BUILD_PARALLEL_LEVEL": os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or max_jobs,
+        "TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD": os.environ.get("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD") or "1",
     }
 
 
@@ -999,11 +1014,6 @@ def run_training(
         "--vis",
         "tensorboard",
     ]
-    if method == "splatfacto":
-        # splatfacto's dataparser loads 3D points by default; with colmap/sparse/0
-        # present and no ply_file_path it prompts interactively (impossible in a
-        # notebook), so use the documented random point-cloud init instead.
-        command.extend(["--pipeline.datamanager.dataparser.load-3d-points", "False"])
     command.extend(extra_args)
     env = _subprocess_env(physical_gpu)
 
@@ -1327,7 +1337,7 @@ def run_experiment(
         "checked_at": checked_at,
         "tinycudann_available": tinycudann_available,
         "mlp_fallback_used": bool(method == "nerfacto" and not tinycudann_available),
-        "init": "random_point_cloud" if method == "splatfacto" else None,
+        "init": _point_cloud_init(dataset_dir) if method == "splatfacto" else None,
     }
     entry["subset_size"] = _subset_image_count(dataset_dir, subset_tag) if dataset_dir is not None else None
 
@@ -1352,6 +1362,18 @@ def _subset_image_count(dataset_dir: Path, subset_tag: str) -> int:
         except (OSError, json.JSONDecodeError):
             return 0
     return 0
+
+
+def _point_cloud_init(dataset_dir: Path | None) -> str:
+    """Ledger init label: COLMAP points when transforms.json names a PLY, else random."""
+    if dataset_dir is not None:
+        try:
+            payload = json.loads((Path(dataset_dir) / "transforms.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = None
+        if isinstance(payload, dict) and payload.get("ply_file_path"):
+            return "colmap_sparse_points"
+    return "random_point_cloud"
 
 
 def _append_ledger(ledger_path: Path, ledger: dict[str, Any], entry: dict[str, Any]) -> None:
