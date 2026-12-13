@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import shutil
 import struct
 import subprocess
@@ -15,6 +16,9 @@ from scene_engine.preprocessing.image_validation import find_image_files, valida
 
 
 def _run_colmap(command: list[str], stage: str) -> str:
+    # COLMAP's Qt-linked build aborts on headless machines unless a platform is forced.
+    env = dict(os.environ)
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         result = subprocess.run(
             command,
@@ -23,6 +27,7 @@ def _run_colmap(command: list[str], stage: str) -> str:
             capture_output=True,
             text=True,
             timeout=3600,
+            env=env,
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
