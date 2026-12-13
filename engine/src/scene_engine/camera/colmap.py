@@ -4,9 +4,13 @@ from __future__ import annotations
 
 import math
 import os
+import queue
 import shutil
 import struct
 import subprocess
+import threading
+import time
+from collections import deque
 from pathlib import Path
 
 from scene_engine.camera.validation import validate_colmap_registration
@@ -15,18 +19,23 @@ from scene_engine.preprocessing.dataset_adapter import opencv_to_opengl_c2w
 from scene_engine.preprocessing.image_validation import find_image_files, validate_image_file
 
 
-def _run_colmap(command: list[str], stage: str) -> str:
+_LOG_TAIL_LINES = 200
+_STAGE_TIMEOUT_SECONDS = 3600
+
+
+def _run_colmap(command: list[str], stage: str, log_path: Path | None = None) -> str:
+    """Run one COLMAP stage, streaming output to stdout and the log file as it arrives."""
     # COLMAP's Qt-linked build aborts on headless machines unless a platform is forced.
     env = dict(os.environ)
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             command,
             shell=False,
-            check=False,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=3600,
+            bufsize=1,
             env=env,
         )
     except FileNotFoundError as exc:
@@ -34,14 +43,48 @@ def _run_colmap(command: list[str], stage: str) -> str:
             "COLMAP is required for camera-pose estimation, but it could not be executed. "
             "Install COLMAP and ensure 'colmap' is available on PATH."
         ) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"COLMAP {stage} timed out after 3600 seconds.") from exc
-    if result.returncode != 0:
-        stderr = (result.stderr or "").strip()
-        stdout = (result.stdout or "").strip()
-        detail = stderr or stdout or "no diagnostic output"
-        raise RuntimeError(f"COLMAP {stage} failed with exit code {result.returncode}: {detail}")
-    return (result.stdout or "") + (result.stderr or "")
+
+    output_queue: queue.Queue[str | None] = queue.Queue()
+
+    def _read_output() -> None:
+        assert process.stdout is not None
+        for line in process.stdout:
+            output_queue.put(line)
+        output_queue.put(None)
+
+    threading.Thread(target=_read_output, daemon=True).start()
+    tail: deque[str] = deque(maxlen=_LOG_TAIL_LINES)
+    deadline = time.monotonic() + _STAGE_TIMEOUT_SECONDS
+    log_handle = open(log_path, "a", encoding="utf-8") if log_path is not None else None
+    try:
+        print(f"== COLMAP {stage} ==", flush=True)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.wait()
+                raise RuntimeError(f"COLMAP {stage} timed out after {_STAGE_TIMEOUT_SECONDS} seconds.")
+            try:
+                line = output_queue.get(timeout=min(remaining, 1.0))
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            tail.append(line)
+            print(line, end="", flush=True)
+            if log_handle is not None:
+                log_handle.write(line)
+                log_handle.flush()
+        returncode = process.wait()
+    finally:
+        if log_handle is not None:
+            log_handle.close()
+
+    output = "".join(tail)
+    if returncode != 0:
+        detail = output.strip() or "no diagnostic output"
+        raise RuntimeError(f"COLMAP {stage} failed with exit code {returncode}: {detail}")
+    return output
 
 
 def _read_colmap_images_bin_records(path: Path) -> list[dict[str, object]]:
@@ -184,55 +227,56 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
     sparse_dir = destination / "sparse"
     sparse_dir.mkdir(parents=True, exist_ok=True)
 
+    log_path = destination / "colmap.log"
+    log_target = None if log_path.is_symlink() else log_path
+    if log_target is not None:
+        log_target.write_text("", encoding="utf-8")
+
     # Headless hosts have no OpenGL context; GPU SIFT aborts there, so fall back to CPU SIFT.
     sift_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftExtraction.use_gpu", "0"]
     matching_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftMatching.use_gpu", "0"]
 
-    logs: list[str] = []
-    logs.append(
-        _run_colmap(
-            [
-                colmap,
-                "feature_extractor",
-                "--database_path",
-                str(database_path),
-                "--image_path",
-                str(images_root),
-                "--ImageReader.camera_model",
-                "OPENCV",
-                "--ImageReader.single_camera",
-                "1",
-                *sift_gpu_args,
-            ],
+    _run_colmap(
+        [
+            colmap,
             "feature_extractor",
-        )
+            "--database_path",
+            str(database_path),
+            "--image_path",
+            str(images_root),
+            "--ImageReader.camera_model",
+            "OPENCV",
+            "--ImageReader.single_camera",
+            "1",
+            *sift_gpu_args,
+        ],
+        "feature_extractor",
+        log_target,
     )
-    logs.append(
-        _run_colmap(
-            [
-                colmap,
-                "exhaustive_matcher",
-                "--database_path",
-                str(database_path),
-                *matching_gpu_args,
-            ],
+    _run_colmap(
+        [
+            colmap,
             "exhaustive_matcher",
-        )
+            "--database_path",
+            str(database_path),
+            *matching_gpu_args,
+        ],
+        "exhaustive_matcher",
+        log_target,
     )
-    logs.append(
-        _run_colmap(
-            [
-                colmap,
-                "mapper",
-                "--database_path",
-                str(database_path),
-                "--image_path",
-                str(images_root),
-                "--output_path",
-                str(sparse_dir),
-            ],
+    _run_colmap(
+        [
+            colmap,
             "mapper",
-        )
+            "--database_path",
+            str(database_path),
+            "--image_path",
+            str(images_root),
+            "--output_path",
+            str(sparse_dir),
+        ],
+        "mapper",
+        log_target,
     )
 
     model_dir = _model_dir(sparse_dir)
@@ -246,10 +290,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
         min_registered_ratio=min_registered_ratio,
     )
 
-    log_path = destination / "colmap.log"
-    if not log_path.is_symlink():
-        log_path.write_text("\n".join(logs), encoding="utf-8")
-    summary.log_path = log_path.name
+    summary.log_path = log_target.name if log_target is not None else None
     return summary
 
 

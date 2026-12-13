@@ -321,3 +321,29 @@ def test_colmap_export_converts_opencv_w2c_to_opengl_c2w_and_populates_splits(tm
     output.write_text(json.dumps(payload))
     manifest = load_nerf_synthetic_dataset(dataset_dir, tmp_path / "manifest")
     assert manifest.train_split or manifest.eval_split
+
+
+def test_run_colmap_streams_output_to_log_file(tmp_path: Path):
+    import sys
+    from scene_engine.camera.colmap import _run_colmap
+
+    log_path = tmp_path / "colmap.log"
+    output = _run_colmap(
+        [sys.executable, "-u", "-c", "print('progress 1'); print('progress 2')"],
+        "test_stage",
+        log_path,
+    )
+    assert "progress 1" in output
+    assert "progress 2" in log_path.read_text(encoding="utf-8")
+
+
+def test_run_colmap_failure_includes_streamed_tail():
+    import sys
+    from scene_engine.camera.colmap import _run_colmap
+
+    with pytest.raises(RuntimeError, match="progress before fail"):
+        _run_colmap(
+            [sys.executable, "-u", "-c", "print('progress before fail'); raise SystemExit(3)"],
+            "test_stage",
+            None,
+        )
