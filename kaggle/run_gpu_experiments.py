@@ -900,6 +900,23 @@ def _pump_stream(stream: Any, path: Path, tail: deque[str]) -> None:
             tail.append(line)
 
 
+def _subprocess_env(physical_gpu: int) -> dict[str, str]:
+    """Child env for ns-train/ns-eval/ns-export: pin one GPU and cap the CUDA JIT build.
+
+    gsplat compiles its CUDA kernels at first use (torch JIT + ninja + nvcc). With the
+    default MAX_JOBS (= vCPU count) and multi-arch codegen that build exhausts Kaggle's
+    30 GB RAM, so default to 2 jobs for one arch (Tesla T4 = sm_75). Values already set
+    in this process's environment win.
+    """
+    max_jobs = os.environ.get("MAX_JOBS") or "2"
+    return {
+        "CUDA_VISIBLE_DEVICES": str(physical_gpu),
+        "MAX_JOBS": max_jobs,
+        "TORCH_CUDA_ARCH_LIST": os.environ.get("TORCH_CUDA_ARCH_LIST") or "7.5",
+        "CMAKE_BUILD_PARALLEL_LEVEL": os.environ.get("CMAKE_BUILD_PARALLEL_LEVEL") or max_jobs,
+    }
+
+
 def _run_command(
     command: list[str],
     env: dict[str, str],
@@ -983,7 +1000,7 @@ def run_training(
         "tensorboard",
     ]
     command.extend(extra_args)
-    env = {"CUDA_VISIBLE_DEVICES": str(physical_gpu)}
+    env = _subprocess_env(physical_gpu)
 
     sampler = GpuMemorySampler(interval_seconds=1.0)
     sampler.start()
@@ -1042,7 +1059,7 @@ def run_eval(config_path: Path, physical_gpu: int, timeout: int) -> dict[str, An
         "--output-path",
         str(eval_output),
     ]
-    env = {"CUDA_VISIBLE_DEVICES": str(physical_gpu)}
+    env = _subprocess_env(physical_gpu)
     logs_dir = Path(config_path).parent / "logs"
     started = datetime.now(timezone.utc)
     error: str | None = None
@@ -1087,7 +1104,7 @@ def export_gaussian_ply(config_path: Path, output_dir: Path, physical_gpu: int, 
         "--output-dir",
         str(export_dir),
     ]
-    env = {"CUDA_VISIBLE_DEVICES": str(physical_gpu)}
+    env = _subprocess_env(physical_gpu)
     logs_dir = Path(output_dir) / "logs"
     started = datetime.now(timezone.utc)
     error: str | None = None

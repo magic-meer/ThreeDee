@@ -92,3 +92,70 @@ def test_run_command_timeout_kills_process_and_keeps_tail(tmp_path: Path) -> Non
     assert "err-2" in (excinfo.value.stderr or "")
     assert "line-2" in stdout_path.read_text(encoding="utf-8")
     assert "err-2" in stderr_path.read_text(encoding="utf-8")
+
+
+BUILD_ENV_VARS = ("MAX_JOBS", "TORCH_CUDA_ARCH_LIST", "CMAKE_BUILD_PARALLEL_LEVEL")
+
+
+def _clear_build_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in BUILD_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_subprocess_env_defaults_cap_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_build_env(monkeypatch)
+    env = run_gpu_experiments._subprocess_env(1)
+    assert env["CUDA_VISIBLE_DEVICES"] == "1"
+    assert env["MAX_JOBS"] == "2"
+    assert env["TORCH_CUDA_ARCH_LIST"] == "7.5"
+    assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+
+
+def test_subprocess_env_keeps_preset_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MAX_JOBS", "8")
+    monkeypatch.setenv("TORCH_CUDA_ARCH_LIST", "7.5 8.0")
+    monkeypatch.setenv("CMAKE_BUILD_PARALLEL_LEVEL", "3")
+    env = run_gpu_experiments._subprocess_env(0)
+    assert env["MAX_JOBS"] == "8"
+    assert env["TORCH_CUDA_ARCH_LIST"] == "7.5 8.0"
+    assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == "3"
+
+
+def test_subprocess_env_cmake_follows_preset_max_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_build_env(monkeypatch)
+    monkeypatch.setenv("MAX_JOBS", "5")
+    env = run_gpu_experiments._subprocess_env(0)
+    assert env["MAX_JOBS"] == "5"
+    assert env["CMAKE_BUILD_PARALLEL_LEVEL"] == "5"
+
+
+def test_run_training_passes_build_caps_to_child(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_build_env(monkeypatch)
+    captured: dict[str, dict[str, str]] = {}
+
+    def fake_run_command(command, env, stdout_path, stderr_path, timeout):
+        captured["env"] = env
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    class FakeSampler:
+        def __init__(self, interval_seconds: float) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> dict[int, int]:
+            return {}
+
+    monkeypatch.setattr(run_gpu_experiments, "_run_command", fake_run_command)
+    monkeypatch.setattr(run_gpu_experiments, "GpuMemorySampler", FakeSampler)
+    report = run_gpu_experiments.run_training(
+        "splatfacto", tmp_path, tmp_path / "out", 1, 1, [], timeout=10
+    )
+    assert report["ok"] is True
+    assert captured["env"]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert captured["env"]["MAX_JOBS"] == "2"
+    assert captured["env"]["TORCH_CUDA_ARCH_LIST"] == "7.5"
+    assert captured["env"]["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
