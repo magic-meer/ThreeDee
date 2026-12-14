@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import type { FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import StatusBadge from "../components/status-badge";
-import { errorMessage, getProject, listDatasets, listRuns } from "../lib/api";
+import { errorMessage, getProject, importRun, listDatasets, listRuns } from "../lib/api";
 import type { Dataset, Project, Run } from "../lib/api";
 import { formatDate, shortId } from "../lib/format";
 
@@ -12,6 +13,30 @@ export default function ProjectDetail() {
   const [datasets, setDatasets] = useState<Dataset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [sourceDir, setSourceDir] = useState("");
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
+  async function handleImport(event: FormEvent) {
+    event.preventDefault();
+    if (!projectId || !sourceDir.trim()) return;
+    setImporting(true);
+    setImportError(null);
+    try {
+      await importRun(projectId, { source_dir: sourceDir.trim() });
+      setSourceDir("");
+      const [nextRuns, nextDatasets] = await Promise.all([
+        listRuns(projectId),
+        listDatasets(projectId),
+      ]);
+      setRuns(nextRuns);
+      setDatasets(nextDatasets);
+    } catch (err) {
+      setImportError(errorMessage(err));
+    } finally {
+      setImporting(false);
+    }
+  }
 
   useEffect(() => {
     if (!projectId) {
@@ -127,6 +152,27 @@ export default function ProjectDetail() {
 
       <section className="mt-8">
         <h2 className="mb-2 text-xl font-bold">Runs</h2>
+        <form onSubmit={handleImport} className="mb-3 flex flex-wrap items-center gap-2">
+          <input
+            value={sourceDir}
+            onChange={(event) => setSourceDir(event.target.value)}
+            placeholder="<bundle>"
+            className="w-72 rounded border border-gray-300 px-3 py-1 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={importing || !sourceDir.trim()}
+            className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100 disabled:opacity-50"
+          >
+            {importing ? "Importing…" : "Import run"}
+          </button>
+          <span className="text-xs text-gray-500">
+            Imports a Kaggle bundle (result_manifest.json, metrics, logs, PLY) from the imports folder.
+          </span>
+          {importError && (
+            <span className="text-sm text-red-700">{importError}</span>
+          )}
+        </form>
         {runs.length === 0 ? (
           <p className="rounded border border-gray-200 p-4 text-sm text-gray-600">
             No runs yet. Upload images to create a dataset and start a reconstruction run.
@@ -151,7 +197,14 @@ export default function ProjectDetail() {
                         {shortId(run.id)}
                       </Link>
                     </td>
-                    <td className="px-3 py-2 font-mono">{run.method}</td>
+                    <td className="px-3 py-2 font-mono">
+                      {run.method}
+                      {run.config?.external === true && (
+                        <span className="ml-2 rounded border border-gray-400 px-1 text-xs text-gray-600">
+                          imported
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2">
                       <StatusBadge status={run.status} />
                     </td>

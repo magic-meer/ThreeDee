@@ -213,6 +213,13 @@ export function createRun(
   return request<Run>(`/projects/${projectId}/runs`, jsonRequest("POST", input));
 }
 
+export function importRun(
+  projectId: string,
+  input: { source_dir: string; method?: string; title?: string },
+): Promise<Run> {
+  return request<Run>(`/projects/${projectId}/runs/import`, jsonRequest("POST", input));
+}
+
 export function cancelRun(runId: string): Promise<{ run_id: string; status: string }> {
   return request<{ run_id: string; status: string }>(`/runs/${runId}/cancel`, {
     method: "POST",

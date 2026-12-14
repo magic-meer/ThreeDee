@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -34,6 +37,19 @@ ARTIFACT_MEDIA_TYPES = {
     "log": "text/plain",
 }
 DEFAULT_MEDIA_TYPE = "application/octet-stream"
+
+# External run imports: bundles are dropped under <STORAGE_ROOT>/imports and
+# copied into <STORAGE_ROOT>/runs/<run_id> before any database row is created.
+IMPORTS_DIRNAME = "imports"
+EXTERNAL_DATASET_SOURCE_TYPE = "external_import"
+IMPORT_STATUS_MAP = {
+    "completed": "COMPLETED",
+    "failed": "FAILED",
+    "cancelled": "CANCELLED",
+    "pending_gpu_validation": "PENDING_GPU_VALIDATION",
+}
+DEFAULT_MAX_IMPORT_MB = 20480
+IMPORT_COPY_CHUNK = 1024 * 1024
 
 
 def _require_project(project_id: str, session) -> None:
@@ -162,6 +178,289 @@ def _heartbeat_age_seconds(run: Run) -> float | None:
     return max(0.0, (datetime.now(timezone.utc) - heartbeat).total_seconds())
 
 
+def _max_import_bytes() -> int:
+    raw = os.environ.get("MAX_IMPORT_MB")
+    try:
+        megabytes = int(raw) if raw else DEFAULT_MAX_IMPORT_MB
+    except ValueError:
+        megabytes = DEFAULT_MAX_IMPORT_MB
+    return max(1, megabytes) * 1024 * 1024
+
+
+def _imports_root() -> Path:
+    root = (_storage_root() / IMPORTS_DIRNAME).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _resolve_import_source(raw) -> Path:
+    """Resolve source_dir inside <STORAGE_ROOT>/imports, rejecting escapes."""
+    if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+        raise HTTPException(status_code=422, detail="source_dir is required")
+    root = _imports_root()
+    candidate = Path(raw.strip()).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(root):
+        raise HTTPException(
+            status_code=400,
+            detail=f"source_dir must stay inside {root}",
+        )
+    if not resolved.is_dir():
+        raise HTTPException(status_code=400, detail="source_dir is not a directory")
+    return resolved
+
+
+def _read_import_manifest(source: Path) -> tuple[dict, bytes]:
+    path = source / "result_manifest.json"
+    if path.is_symlink() or not path.is_file():
+        raise HTTPException(
+            status_code=422,
+            detail="source_dir must contain a regular result_manifest.json",
+        )
+    with path.open("rb") as handle:
+        data = handle.read(MAX_MANIFEST_BYTES + 1)
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"result_manifest.json exceeds {MAX_MANIFEST_BYTES} bytes",
+        )
+    try:
+        manifest = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="result_manifest.json is not valid JSON") from exc
+    if not isinstance(manifest, dict):
+        raise HTTPException(status_code=422, detail="result_manifest.json must be a JSON object")
+    return manifest, data
+
+
+def _import_status(manifest: dict) -> str:
+    raw = manifest.get("status")
+    status = IMPORT_STATUS_MAP.get(raw.strip().lower()) if isinstance(raw, str) else None
+    if status is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "result_manifest.json status must be one of "
+                "completed, failed, cancelled, PENDING_GPU_VALIDATION"
+            ),
+        )
+    return status
+
+
+def _import_method(manifest: dict, override) -> str:
+    for candidate in (manifest.get("method"), override):
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        method = candidate.strip()
+        if len(method) > 64 or any(ord(char) < 32 for char in method):
+            raise HTTPException(status_code=422, detail="method is not a valid name")
+        return method
+    raise HTTPException(
+        status_code=422,
+        detail="result_manifest.json has no method and no method was provided",
+    )
+
+
+def _import_metrics(manifest: dict, warnings: list[str]) -> list[dict]:
+    """Only finite measured numbers become Metric rows; nulls are reported."""
+    sources = [manifest.get("metrics")]
+    report = manifest.get("evaluation_report")
+    if isinstance(report, dict):
+        sources.append(report.get("metrics"))
+    rows: dict[str, dict] = {}
+    for source in sources:
+        if source is None:
+            continue
+        if not isinstance(source, dict):
+            raise HTTPException(
+                status_code=422, detail="result_manifest.json metrics must be an object"
+            )
+        for key, record in source.items():
+            name = str(key)
+            if isinstance(record, dict):
+                raw_name = record.get("name")
+                if isinstance(raw_name, str) and raw_name:
+                    name = raw_name
+                value = record.get("value")
+                unit = record.get("unit") if isinstance(record.get("unit"), str) else None
+                raw_split = record.get("split")
+                split = raw_split if isinstance(raw_split, str) and raw_split else "eval"
+            elif _is_measured(record):
+                value, unit, split = record, None, "eval"
+            else:
+                warnings.append(f"Metric {name}: not a metric record; skipped")
+                continue
+            if value is None:
+                warnings.append(f"Metric {name}: no measured value; not stored")
+                continue
+            try:
+                finite = _is_measured(value) and math.isfinite(float(value))
+            except OverflowError:  # huge JSON integers overflow float conversion
+                finite = False
+            if not finite:
+                warnings.append(f"Metric {name}: not a finite number; not stored")
+                continue
+            rows[name] = {
+                "name": name,
+                "value": float(value),
+                "unit": unit,
+                "split": split,
+            }
+    return list(rows.values())
+
+
+def _finite_json(value, field: str, warnings: list[str]):
+    """Return a JSON-safe copy, or None when it holds non-finite numbers."""
+    try:
+        return json.loads(json.dumps(value, allow_nan=False))
+    except ValueError:
+        warnings.append(f"{field}: contains non-finite numbers; not stored")
+        return None
+
+
+def _import_timestamp(value, field: str, warnings: list[str]) -> datetime | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        warnings.append(f"{field}: not an ISO timestamp; left empty")
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        warnings.append(f"{field}: not an ISO timestamp; left empty")
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _copy_import_bundle(source: Path, target: Path) -> tuple[int, list[str]]:
+    """Copy regular files only (no symlinks) with a hard total size cap."""
+    limit = _max_import_bytes()
+    warnings: list[str] = []
+    total = 0
+    target.mkdir(parents=False, exist_ok=False)
+    for dirpath, dirnames, filenames in os.walk(source, followlinks=False):
+        base = Path(dirpath)
+        for name in sorted(dirnames):
+            if (base / name).is_symlink():
+                warnings.append(f"{(base / name).relative_to(source)}: symlink skipped")
+        dirnames[:] = sorted(name for name in dirnames if not (base / name).is_symlink())
+        for name in sorted(filenames):
+            path = base / name
+            relative = path.relative_to(source)
+            if path.is_symlink():
+                warnings.append(f"{relative}: symlink skipped")
+                continue
+            if not path.is_file():
+                warnings.append(f"{relative}: not a regular file; skipped")
+                continue
+            destination = target / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                with path.open("rb") as src, destination.open("xb") as dst:
+                    while chunk := src.read(IMPORT_COPY_CHUNK):
+                        total += len(chunk)
+                        if total > limit:
+                            raise HTTPException(
+                                status_code=413,
+                                detail=f"Bundle exceeds MAX_IMPORT_MB ({limit // (1024 * 1024)})",
+                            )
+                        dst.write(chunk)
+            except OSError as exc:
+                raise HTTPException(
+                    status_code=400, detail=f"Could not copy {relative}: {exc}"
+                ) from exc
+    return total, warnings
+
+
+def _import_artifacts(manifest: dict, target: Path, warnings: list[str]) -> list[dict]:
+    entries = manifest.get("artifacts")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        raise HTTPException(
+            status_code=422, detail="result_manifest.json artifacts must be a list"
+        )
+    rows: list[dict] = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            warnings.append(f"Artifact #{index}: not an object; skipped")
+            continue
+        relative = entry.get("relative_path")
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or "\x00" in relative
+            or Path(relative).is_absolute()
+            or ".." in PurePosixPath(relative).parts
+        ):
+            warnings.append(f"Artifact #{index}: unsafe or missing relative_path; skipped")
+            continue
+        path = (target / relative).resolve()
+        if not path.is_relative_to(target):
+            warnings.append(f"{relative}: resolves outside the run directory; skipped")
+            continue
+        if not path.is_file():
+            warnings.append(f"{relative}: not present in the bundle; skipped")
+            continue
+        kind = entry.get("kind")
+        mime_type = entry.get("mime_type")
+        rows.append(
+            {
+                "kind": kind if isinstance(kind, str) and kind else "other",
+                "relative_path": relative,
+                "mime_type": mime_type if isinstance(mime_type, str) else None,
+                "size_bytes": path.stat().st_size,
+            }
+        )
+    return rows
+
+
+def _find_run_log(target: Path) -> str | None:
+    for candidate in (target / "logs" / "run.log", target / "run.log"):
+        if candidate.is_file():
+            return str(candidate)
+    logs = target / "logs"
+    if logs.is_dir():
+        files = sorted(path for path in logs.rglob("*") if path.is_file())
+        if files:
+            return str(files[0])
+    return None
+
+
+def _external_dataset(project_id: str, session) -> Dataset:
+    """The clearly-labelled dataset that owns externally produced runs."""
+    dataset = (
+        session.query(Dataset)
+        .filter(
+            Dataset.project_id == project_id,
+            Dataset.source_type == EXTERNAL_DATASET_SOURCE_TYPE,
+        )
+        .first()
+    )
+    if dataset is None:
+        dataset = Dataset(
+            id=str(uuid.uuid4()),
+            project_id=project_id,
+            name="External imports",
+            source_type=EXTERNAL_DATASET_SOURCE_TYPE,
+            status="external",
+            image_count=0,
+        )
+        session.add(dataset)
+        session.flush()
+    return dataset
+
+
+def _find_imported_run(session, project_id: str, manifest_sha256: str) -> Run | None:
+    for run in session.query(Run).filter(Run.project_id == project_id).all():
+        config = _json_column(run.config_json, {})
+        if isinstance(config, dict) and config.get("manifest_sha256") == manifest_sha256:
+            return run
+    return None
+
+
 def _run_to_dict(run: Run) -> dict:
     heartbeat_age = _heartbeat_age_seconds(run)
     return {
@@ -225,6 +524,97 @@ async def create_run(project_id: str, run: dict) -> dict:
         session.close()
 
 
+@router.post("/projects/{project_id}/runs/import")
+def import_run(project_id: str, body: dict) -> dict:
+    """Import a run bundle produced outside this machine, e.g. on Kaggle.
+
+    The bundle must sit under ``<STORAGE_ROOT>/imports``. Its
+    ``result_manifest.json`` is the only source of status, method, metrics and
+    artifacts; nothing is invented, and only files actually present are copied.
+    """
+    source = _resolve_import_source(body.get("source_dir"))
+    manifest, manifest_bytes = _read_import_manifest(source)
+    status = _import_status(manifest)
+    method = _import_method(manifest, body.get("method"))
+    title = body.get("title")
+    if title is not None and (not isinstance(title, str) or not title.strip()):
+        raise HTTPException(status_code=422, detail="title must be a non-empty string")
+    warnings: list[str] = []
+    metrics = _import_metrics(manifest, warnings)
+    started_at = _import_timestamp(manifest.get("started_at"), "started_at", warnings)
+    finished_at = _import_timestamp(manifest.get("finished_at"), "finished_at", warnings)
+    manifest_sha256 = hashlib.sha256(manifest_bytes).hexdigest()
+
+    session = get_session()
+    target: Path | None = None
+    try:
+        _require_project(project_id, session)
+        duplicate = _find_imported_run(session, project_id, manifest_sha256)
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=409, detail=f"Bundle already imported as run {duplicate.id}"
+            )
+
+        run_id = str(uuid.uuid4())
+        target = (_storage_root() / "runs" / run_id).resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        copied_bytes, copy_warnings = _copy_import_bundle(source, target)
+        warnings.extend(copy_warnings)
+        artifacts = _import_artifacts(manifest, target, warnings)
+
+        dataset = _external_dataset(project_id, session)
+        summary = manifest.get("training_summary")
+        failure = manifest.get("failure")
+        config: dict = {
+            "imported_from": str(source),
+            "external": True,
+            "manifest_sha256": manifest_sha256,
+            "imported_bytes": copied_bytes,
+        }
+        if title is not None:
+            config["title"] = title.strip()
+        if isinstance(summary, dict):
+            safe_summary = _finite_json(summary, "training_summary", warnings)
+            if safe_summary is not None:
+                config["training_summary"] = safe_summary
+        safe_failure = (
+            _finite_json(failure, "failure", warnings)
+            if isinstance(failure, dict)
+            else None
+        )
+        if warnings:
+            config["import_warnings"] = warnings
+
+        record = Run(
+            id=run_id,
+            project_id=project_id,
+            dataset_id=dataset.id,
+            method=method,
+            status=status,
+            config_json=json.dumps(config),
+            result_manifest_path=str(target / "result_manifest.json"),
+            output_path=str(target),
+            log_path=_find_run_log(target),
+            error_json=json.dumps(safe_failure) if safe_failure is not None else None,
+            started_at=started_at,
+            finished_at=finished_at,
+        )
+        session.add(record)
+        for metric in metrics:
+            session.add(Metric(run_id=run_id, **metric))
+        for artifact in artifacts:
+            session.add(Artifact(run_id=run_id, **artifact))
+        session.commit()
+        session.refresh(record)
+        return _run_to_dict(record)
+    except Exception:
+        if target is not None:
+            shutil.rmtree(target, ignore_errors=True)
+        raise
+    finally:
+        session.close()
+
+
 @router.get("/runs")
 async def list_runs(project_id: str | None = None) -> dict[str, list[dict]]:
     """List runs, optionally filtered by project."""
@@ -280,6 +670,11 @@ async def retry_run(run_id: str) -> dict:
         original = session.get(Run, run_id)
         if original is None:
             raise HTTPException(status_code=404, detail="Run not found")
+        config = _json_column(original.config_json, {})
+        if isinstance(config, dict) and config.get("external"):
+            raise HTTPException(
+                status_code=409, detail="Imported runs cannot be retried locally"
+            )
         new_id = str(uuid.uuid4())
         record = Run(
             id=new_id,
