@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -206,3 +207,187 @@ def test_point_cloud_init_without_ply_file_path(tmp_path: Path) -> None:
     (dataset / "transforms.json").write_text(json.dumps({"frames": []}), encoding="utf-8")
     assert run_gpu_experiments._point_cloud_init(dataset) == "random_point_cloud"
     assert run_gpu_experiments._point_cloud_init(tmp_path / "missing") == "random_point_cloud"
+
+
+class _FakeProcess:
+    def __init__(self, stdout: str = "", stderr: str = "", returncode: int = 0) -> None:
+        self.pid = 4242
+        self.returncode = returncode
+        self.stdout = io.StringIO(stdout)
+        self.stderr = io.StringIO(stderr)
+
+    def wait(self, timeout=None) -> int:
+        return self.returncode
+
+
+def test_run_render_builds_ns_render_argv_with_env_caps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_build_env(monkeypatch)
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+    captured = {}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        output = Path(command[command.index("--output-path") + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"fake-mp4")
+        return _FakeProcess(stdout="render done\n")
+
+    monkeypatch.setattr(run_gpu_experiments.subprocess, "Popen", fake_popen)
+    report = run_gpu_experiments.run_render(config, tmp_path / "run", 1, timeout=30)
+
+    command = captured["command"]
+    assert isinstance(command, list)
+    assert command[:2] == ["ns-render", "interpolate"]
+    assert command[command.index("--load-config") + 1] == str(config)
+    assert command[command.index("--downscale-factor") + 1] == "2"
+    assert command[command.index("--frame-rate") + 1] == "30"
+    kwargs = captured["kwargs"]
+    assert kwargs["shell"] is False
+    assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert kwargs["env"]["MAX_JOBS"] == "2"
+    assert kwargs["env"]["TORCH_CUDA_ARCH_LIST"] == "7.5"
+    assert kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+    assert report["error"] is None
+    assert report["size_bytes"] == len(b"fake-mp4")
+
+
+def test_run_render_records_failure_without_raising(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        run_gpu_experiments,
+        "_run_command",
+        lambda command, env, stdout_path, stderr_path, timeout: subprocess.CompletedProcess(
+            command, 1, "", "render boom"
+        ),
+    )
+    report = run_gpu_experiments.run_render(tmp_path / "config.yml", tmp_path / "run", 0, timeout=5)
+    assert report["error"] == "render boom"
+    assert report["size_bytes"] is None
+    assert report["duration_seconds"] >= 0
+
+
+def test_run_render_flags_missing_video(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        run_gpu_experiments,
+        "_run_command",
+        lambda command, env, stdout_path, stderr_path, timeout: subprocess.CompletedProcess(
+            command, 0, "", ""
+        ),
+    )
+    report = run_gpu_experiments.run_render(tmp_path / "config.yml", tmp_path / "run", 0, timeout=5)
+    assert report["error"] == "ns-render exited successfully but produced no trajectory.mp4"
+
+
+def _fake_training_report(config_path: Path) -> dict:
+    return {
+        "method": "nerfacto",
+        "ok": True,
+        "error": None,
+        "started_at": "2026-01-01T00:00:00+00:00",
+        "finished_at": "2026-01-01T00:00:01+00:00",
+        "duration_seconds": 1.0,
+        "returncode": 0,
+        "peak_gpu_memory_bytes": {},
+        "config_path": str(config_path),
+        "checkpoint_path": None,
+        "stdout_path": None,
+        "stderr_path": None,
+        "command": ["ns-train", "nerfacto"],
+        "cuda_visible_devices": "0",
+    }
+
+
+def _run_experiment_kwargs(tmp_path: Path) -> dict:
+    return {
+        "method": "nerfacto",
+        "scene": "mipnerf360_room",
+        "subset_tag": "full",
+        "dataset_dir": tmp_path / "dataset",
+        "iterations": 5,
+        "physical_gpu": 0,
+        "extra_args": [],
+        "runs_dir": tmp_path / "runs",
+        "ledger_path": tmp_path / "ledger.json",
+        "ledger": {},
+        "software_versions": {},
+        "hardware_info": {},
+        "tinycudann_available": False,
+        "timeout": 10,
+    }
+
+
+def _fake_eval_report() -> dict:
+    return {
+        "metrics": {"psnr": 20.0, "ssim": 0.5, "lpips": 0.1},
+        "duration_seconds": 0.2,
+        "error": None,
+        "eval_output_path": None,
+    }
+
+
+def test_run_experiment_adds_render_artifact(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fake_run_render(config_path, output_dir, physical_gpu, timeout):
+        video = Path(output_dir) / "renders" / "trajectory.mp4"
+        video.parent.mkdir(parents=True, exist_ok=True)
+        video.write_bytes(b"mp4")
+        return {
+            "path": str(video),
+            "size_bytes": 3,
+            "duration_seconds": 0.5,
+            "error": None,
+            "cuda_visible_devices": str(physical_gpu),
+        }
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", fake_run_render)
+    entry = run_gpu_experiments.run_experiment(**_run_experiment_kwargs(tmp_path))
+
+    assert entry["status"] == "completed"
+    assert entry["failure"] is None
+    assert entry["render"]["error"] is None
+    assert entry["render"]["size_bytes"] == 3
+    render_artifact = next(
+        artifact for artifact in entry["artifacts"] if artifact["kind"] == "render"
+    )
+    assert render_artifact["relative_path"] == "renders/trajectory.mp4"
+    assert render_artifact["size_bytes"] == 3
+    # The registered path must resolve against the run dir (what the backend serves).
+    assert (tmp_path / "runs" / entry["run_id"] / render_artifact["relative_path"]).is_file()
+
+
+def test_run_experiment_render_failure_is_non_fatal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fake_run_render(config_path, output_dir, physical_gpu, timeout):
+        return {
+            "path": str(tmp_path / "renders" / "trajectory.mp4"),
+            "size_bytes": None,
+            "duration_seconds": 0.5,
+            "error": "ns-render exited with code 1",
+            "cuda_visible_devices": str(physical_gpu),
+        }
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", fake_run_render)
+    entry = run_gpu_experiments.run_experiment(**_run_experiment_kwargs(tmp_path))
+
+    assert entry["status"] == "completed"
+    assert entry["failure"] is None
+    assert entry["render"]["error"] == "ns-render exited with code 1"
+    assert "render failed: ns-render exited with code 1" in entry["warnings"]
+    assert not any(artifact["kind"] == "render" for artifact in entry["artifacts"])

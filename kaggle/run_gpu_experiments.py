@@ -1145,6 +1145,58 @@ def export_gaussian_ply(config_path: Path, output_dir: Path, physical_gpu: int, 
     }
 
 
+def run_render(config_path: Path, output_dir: Path, physical_gpu: int, timeout: int) -> dict[str, Any]:
+    """Render an interpolated camera-trajectory video with ns-render.
+
+    Callers treat this as non-fatal: failures are returned in ``error``, never raised.
+    """
+    renders_dir = Path(output_dir) / "renders"
+    output_path = renders_dir / "trajectory.mp4"
+    command = [
+        "ns-render",
+        "interpolate",
+        "--load-config",
+        str(config_path),
+        "--output-path",
+        str(output_path),
+        "--downscale-factor",
+        "2",
+        "--frame-rate",
+        "30",
+    ]
+    env = _subprocess_env(physical_gpu)
+    logs_dir = Path(output_dir) / "logs"
+    print(f"[render] start output={output_path} gpu={physical_gpu}", flush=True)
+    started = datetime.now(timezone.utc)
+    error: str | None = None
+    try:
+        renders_dir.mkdir(parents=True, exist_ok=True)
+        result = _run_command(
+            command, env, logs_dir / "ns-render.stdout.log", logs_dir / "ns-render.stderr.log", timeout
+        )
+        if result.returncode != 0:
+            error = (result.stderr or result.stdout or f"ns-render exited with code {result.returncode}").strip()
+    except Exception as exc:  # pragma: no cover - environment dependent
+        error = f"ns-render failed to execute: {exc}"
+    finished = datetime.now(timezone.utc)
+    duration_seconds = (finished - started).total_seconds()
+    if error is None and not output_path.is_file():
+        error = "ns-render exited successfully but produced no trajectory.mp4"
+    size_bytes = output_path.stat().st_size if output_path.is_file() else None
+    print(
+        f"[render] end output={output_path} ok={error is None} duration={duration_seconds:.1f}s "
+        f"size_bytes={size_bytes} error={error}",
+        flush=True,
+    )
+    return {
+        "path": str(output_path),
+        "size_bytes": size_bytes if error is None else None,
+        "duration_seconds": duration_seconds,
+        "error": error,
+        "cuda_visible_devices": str(physical_gpu),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Per-experiment orchestration
 # ---------------------------------------------------------------------------
@@ -1178,6 +1230,7 @@ def run_experiment(
     status = "failed"
     failure: dict[str, Any] | None = None
     warning_msgs: list[str] = []
+    render_report: dict[str, Any] | None = None
 
     try:
         training = run_training(
@@ -1224,6 +1277,12 @@ def run_experiment(
             if eval_result["error"]:
                 warning_msgs.append(eval_result["error"])
 
+        # Camera-trajectory render for the demo (ns-render interpolate); non-fatal.
+        if training["ok"] and training["config_path"]:
+            render_report = run_render(Path(training["config_path"]), run_dir, physical_gpu, timeout)
+            if render_report["error"]:
+                warning_msgs.append(f"render failed: {render_report['error']}")
+
         # Gaussian PLY export for splatfacto.
         ply_export: dict[str, Any] | None = None
         if method == "splatfacto" and training["ok"] and training["config_path"]:
@@ -1255,6 +1314,10 @@ def run_experiment(
         if ply_export and ply_export["ply_path"]:
             p = Path(ply_export["ply_path"])
             artifacts.append({"kind": "gaussian_ply", "relative_path": p.name, "size_bytes": p.stat().st_size if p.is_file() else None})
+        if render_report and render_report["error"] is None:
+            p = Path(render_report["path"])
+            relative = p.relative_to(run_dir).as_posix()
+            artifacts.append({"kind": "render", "relative_path": relative, "size_bytes": render_report["size_bytes"]})
 
         training_summary: dict[str, Any] = {
             "started_at": training["started_at"],
@@ -1331,6 +1394,8 @@ def run_experiment(
         "duration_seconds": duration_seconds,
         "peak_gpu_memory_bytes": peaks,
         "metrics": metrics,
+        "render": render_report,
+        "warnings": warning_msgs,
         "checkpoint_path": training.get("checkpoint_path") if "training" in locals() else None,
         "artifacts": artifacts if "artifacts" in locals() else [],
         "failure": failure,
