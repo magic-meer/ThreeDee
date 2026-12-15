@@ -17,7 +17,13 @@ interface RunIdentity {
 type ViewerState =
   | { status: "empty" }
   | { status: "parsing"; fileName: string; fraction: number; message: string }
-  | { status: "ready"; cloud: SplatCloud; fileName: string; runInfo: RunIdentity | null }
+  | {
+      status: "ready";
+      cloud: SplatCloud;
+      blob: Blob;
+      fileName: string;
+      runInfo: RunIdentity | null;
+    }
   | { status: "error"; fileName: string | null; message: string };
 
 function modeLabel(cloud: SplatCloud): string {
@@ -40,7 +46,7 @@ export default function ViewerPage() {
   const runIdRef = useRef("");
 
   const loadBuffer = useCallback(
-    async (buffer: ArrayBuffer, fileName: string, runInfo: RunIdentity | null) => {
+    async (buffer: ArrayBuffer, blob: Blob, fileName: string, runInfo: RunIdentity | null) => {
       const token = parseToken.current + 1;
       parseToken.current = token;
       setState({ status: "parsing", fileName, fraction: 0, message: "Reading PLY header…" });
@@ -53,7 +59,7 @@ export default function ViewerPage() {
           isCancelled: () => parseToken.current !== token,
         });
         if (parseToken.current !== token) return;
-        setState({ status: "ready", cloud, fileName, runInfo });
+        setState({ status: "ready", cloud, blob, fileName, runInfo });
       } catch (error) {
         if (parseToken.current !== token) return;
         setState({ status: "error", fileName, message: errorMessage(error) });
@@ -78,7 +84,7 @@ export default function ViewerPage() {
       }
       try {
         const buffer = await file.arrayBuffer();
-        await loadBuffer(buffer, file.name, null);
+        await loadBuffer(buffer, file, file.name, null);
       } catch (error) {
         setState({
           status: "error",
@@ -141,7 +147,7 @@ export default function ViewerPage() {
     setRunError(null);
     try {
       const [buffer, run] = await Promise.all([downloadArtifact(id, path), getRun(id)]);
-      await loadBuffer(buffer, path.split("/").pop() ?? path, {
+      await loadBuffer(buffer, new Blob([buffer]), path.split("/").pop() ?? path, {
         runId: run.id,
         method: run.method,
         status: run.status,
@@ -191,9 +197,10 @@ export default function ViewerPage() {
         </button>
         <input ref={inputRef} type="file" accept=".ply" onChange={handleInput} className="hidden" />
         <p className="mt-2 text-xs text-gray-500">
-          Gaussian splat exports and plain point clouds are supported. Above{" "}
-          {DEFAULT_MAX_POINTS.toLocaleString()} points the viewer keeps the first{" "}
-          {DEFAULT_MAX_POINTS.toLocaleString()} and says so.
+          Gaussian-splat PLY exports are rendered with GPU-accelerated sorting. Plain point clouds
+          can be inspected above but are not drawn. The identity bar parses the first{" "}
+          {DEFAULT_MAX_POINTS.toLocaleString()} points of very large files; the renderer draws the
+          whole file.
         </p>
       </div>
 
@@ -291,7 +298,7 @@ export default function ViewerPage() {
             <span className="text-gray-500">{state.cloud.format}</span>
             {state.cloud.truncated && (
               <span className="rounded bg-amber-100 px-2 py-0.5 text-amber-800">
-                Showing the first {state.cloud.count.toLocaleString()} of{" "}
+                Identity parsed from the first {state.cloud.count.toLocaleString()} of{" "}
                 {state.cloud.totalCount.toLocaleString()} points
               </span>
             )}
@@ -306,12 +313,10 @@ export default function ViewerPage() {
               <span className="font-mono">{state.runInfo.artifactPath}</span>
             </p>
           )}
-          <SplatViewer cloud={state.cloud} />
+          <SplatViewer blob={state.blob} cloud={state.cloud} />
           <p className="mt-1 text-xs text-gray-500">
-            Drag to orbit, scroll to zoom, right-drag to pan.{" "}
-            {state.cloud.mode === "gaussian"
-              ? "Elliptical splats are projected from scale and rotation; draw order is sorted once for the initial view, not per frame."
-              : "Plain point cloud rendered as round points."}
+            Drag to orbit, scroll to zoom, right-drag to pan. Splats are depth-sorted on the GPU
+            every frame, so the draw order stays correct while you orbit.
           </p>
         </section>
       )}
