@@ -1,13 +1,14 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
   createDataset,
   createRun,
   errorMessage,
+  getKaggleStatus,
   uploadDatasetFiles,
 } from "../lib/api";
-import type { Dataset, Run, UploadResult } from "../lib/api";
+import type { Dataset, KaggleStatus, Run, UploadResult } from "../lib/api";
 import { formatBytes } from "../lib/format";
 
 const ACCEPT_ATTR = "image/png,image/jpeg,image/webp";
@@ -48,9 +49,26 @@ export default function UploadPage() {
   const [method, setMethod] = useState<string>("nerfacto");
   const [maxIterations, setMaxIterations] = useState("");
   const [cudaDevice, setCudaDevice] = useState("");
+  const [executionTarget, setExecutionTarget] = useState<"local" | "kaggle">("local");
+  const [kaggleStatus, setKaggleStatus] = useState<KaggleStatus | null>(null);
+  const [kaggleError, setKaggleError] = useState<string | null>(null);
   const [runBusy, setRunBusy] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [createdRun, setCreatedRun] = useState<Run | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    getKaggleStatus()
+      .then((status) => {
+        if (!cancelled) setKaggleStatus(status);
+      })
+      .catch((err) => {
+        if (!cancelled) setKaggleError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   function addFiles(incoming: File[]) {
     const problems: string[] = [];
@@ -130,7 +148,11 @@ export default function UploadPage() {
   async function handleCreateRun() {
     if (!projectId || !dataset || runBusy) return;
     setRunError(null);
-    const config: Record<string, unknown> = {};
+    if (executionTarget === "kaggle" && !kaggleStatus?.configured) {
+      setRunError("Kaggle GPU execution is not configured on the backend.");
+      return;
+    }
+    const config: Record<string, unknown> = { execution_target: executionTarget };
     if (maxIterations.trim()) {
       const value = Number(maxIterations);
       if (!Number.isInteger(value) || value < 1) {
@@ -361,6 +383,49 @@ export default function UploadPage() {
                 className="w-full rounded border border-gray-300 px-2 py-1.5"
               />
               <span className="text-xs text-gray-500">Only used by GPU methods.</span>
+            </label>
+            <label className="text-sm sm:col-span-3">
+              <span className="mb-1 block font-medium">Execution</span>
+              <select
+                value={executionTarget}
+                onChange={(event) =>
+                  setExecutionTarget(event.target.value === "kaggle" ? "kaggle" : "local")
+                }
+                className="w-full rounded border border-gray-300 px-2 py-1.5 sm:w-72"
+              >
+                <option value="local">Local worker</option>
+                <option value="kaggle" disabled={!kaggleStatus?.configured}>
+                  Kaggle GPU
+                </option>
+              </select>
+              {!kaggleStatus && !kaggleError && (
+                <span className="mt-1 block text-xs text-gray-500">
+                  Checking Kaggle availability…
+                </span>
+              )}
+              {kaggleError && (
+                <span className="mt-1 block text-xs text-amber-700">
+                  Kaggle status unavailable ({kaggleError}); only the local worker can run this.
+                </span>
+              )}
+              {kaggleStatus && !kaggleStatus.configured && (
+                <span className="mt-1 block text-xs text-gray-500">
+                  Kaggle GPU is disabled until the backend environment has{" "}
+                  <span className="font-mono">{kaggleStatus.missing.join(", ")}</span>.
+                </span>
+              )}
+              {kaggleStatus?.configured && (
+                <span className="mt-1 block text-xs text-gray-500">
+                  Kernels run under the slug prefix{" "}
+                  <span className="font-mono">{kaggleStatus.kernel_slug_prefix}</span>.
+                </span>
+              )}
+              {executionTarget === "kaggle" && (
+                <span className="mt-2 block rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">
+                  Expect minutes of latency: Kaggle session startup plus training. Results are
+                  pulled back into this run automatically.
+                </span>
+              )}
             </label>
           </div>
 

@@ -159,6 +159,13 @@ export interface Comparison {
   created_at: string | null;
 }
 
+export interface KaggleStatus {
+  enabled: boolean;
+  configured: boolean;
+  missing: string[];
+  kernel_slug_prefix: string;
+}
+
 export function listProjects(): Promise<Project[]> {
   return request<{ projects: Project[] }>("/projects").then((body) => body.projects);
 }
@@ -277,4 +284,8 @@ export function createComparison(input: {
 
 export function getComparison(comparisonId: string): Promise<Comparison> {
   return request<Comparison>(`/comparisons/${encodeURIComponent(comparisonId)}`);
+}
+
+export function getKaggleStatus(): Promise<KaggleStatus> {
+  return request<KaggleStatus>("/system/kaggle");
 }
