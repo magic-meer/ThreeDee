@@ -1145,13 +1145,69 @@ def export_gaussian_ply(config_path: Path, output_dir: Path, physical_gpu: int, 
     }
 
 
-def run_render(config_path: Path, output_dir: Path, physical_gpu: int, timeout: int) -> dict[str, Any]:
+# nerfstudio's NerfstudioDataParser defaults, which this runner never overrides:
+# eval_mode="fraction" with train_split_fraction=0.9, so eval has
+# len(frames) - ceil(0.9 * len(frames)) poses and the rest are train poses.
+TRAIN_SPLIT_FRACTION = 0.9
+MIN_INTERPOLATION_POSES = 2
+
+
+def _pose_split_counts(dataset_dir: Path | None) -> tuple[int, int] | None:
+    """(train, eval) pose counts from transforms.json under the dataparser's default split."""
+    if dataset_dir is None:
+        return None
+    try:
+        payload = json.loads((Path(dataset_dir) / "transforms.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    frames = payload.get("frames") if isinstance(payload, dict) else None
+    if not isinstance(frames, list):
+        return None
+    train = math.ceil(len(frames) * TRAIN_SPLIT_FRACTION)
+    return train, len(frames) - train
+
+
+def run_render(
+    config_path: Path,
+    output_dir: Path,
+    physical_gpu: int,
+    timeout: int,
+    dataset_dir: Path | None = None,
+) -> dict[str, Any]:
     """Render an interpolated camera-trajectory video with ns-render.
+
+    Skips (recording why, never fabricating an artifact) when the dataset cannot
+    provide two poses to interpolate: ns-render interpolate default is the eval
+    split, so fall back to the train split when eval has fewer than 2 poses.
 
     Callers treat this as non-fatal: failures are returned in ``error``, never raised.
     """
     renders_dir = Path(output_dir) / "renders"
     output_path = renders_dir / "trajectory.mp4"
+    pose_source = "eval"
+    counts = _pose_split_counts(dataset_dir)
+    if counts is not None:
+        train_poses, eval_poses = counts
+        if eval_poses >= MIN_INTERPOLATION_POSES:
+            pose_source = "eval"
+        elif train_poses >= MIN_INTERPOLATION_POSES:
+            pose_source = "train"
+        else:
+            error = (
+                f"skipped: fewer than {MIN_INTERPOLATION_POSES} interpolation poses "
+                f"(train={train_poses}, eval={eval_poses})"
+            )
+            print(
+                f"[render] end output={output_path} ok=False duration=0.0s size_bytes=None error={error}",
+                flush=True,
+            )
+            return {
+                "path": None,
+                "size_bytes": None,
+                "duration_seconds": 0.0,
+                "error": error,
+                "cuda_visible_devices": str(physical_gpu),
+            }
     command = [
         "ns-render",
         "interpolate",
@@ -1163,6 +1219,8 @@ def run_render(config_path: Path, output_dir: Path, physical_gpu: int, timeout: 
         "2",
         "--frame-rate",
         "30",
+        "--pose-source",
+        pose_source,
     ]
     env = _subprocess_env(physical_gpu)
     logs_dir = Path(output_dir) / "logs"
@@ -1279,7 +1337,9 @@ def run_experiment(
 
         # Camera-trajectory render for the demo (ns-render interpolate); non-fatal.
         if training["ok"] and training["config_path"]:
-            render_report = run_render(Path(training["config_path"]), run_dir, physical_gpu, timeout)
+            render_report = run_render(
+                Path(training["config_path"]), run_dir, physical_gpu, timeout, dataset_dir=dataset_dir
+            )
             if render_report["error"]:
                 warning_msgs.append(f"render failed: {render_report['error']}")
 

@@ -283,6 +283,72 @@ def test_run_render_flags_missing_video(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert report["error"] == "ns-render exited successfully but produced no trajectory.mp4"
 
 
+def _write_transforms(dataset: Path, frame_count: int) -> None:
+    dataset.mkdir(parents=True, exist_ok=True)
+    frames = [{"file_path": f"images/{index:04d}.jpg"} for index in range(frame_count)]
+    (dataset / "transforms.json").write_text(json.dumps({"frames": frames}), encoding="utf-8")
+
+
+def test_pose_split_counts_uses_dataparser_default_split(tmp_path: Path) -> None:
+    dataset = tmp_path / "data"
+    _write_transforms(dataset, 10)
+    # ceil(10 * 0.9) = 9 train poses, the remaining 1 is eval (the measured failure case).
+    assert run_gpu_experiments._pose_split_counts(dataset) == (9, 1)
+    assert run_gpu_experiments._pose_split_counts(tmp_path / "missing") is None
+    assert run_gpu_experiments._pose_split_counts(None) is None
+
+
+def test_run_render_skips_when_dataset_cannot_provide_two_poses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    dataset = tmp_path / "dataset"
+    _write_transforms(dataset, 1)
+
+    def fail_run_command(*args, **kwargs):
+        raise AssertionError("ns-render must not run when fewer than 2 poses can be interpolated")
+
+    monkeypatch.setattr(run_gpu_experiments, "_run_command", fail_run_command)
+    report = run_gpu_experiments.run_render(
+        tmp_path / "config.yml", tmp_path / "run", 0, timeout=5, dataset_dir=dataset
+    )
+    assert report["error"] == "skipped: fewer than 2 interpolation poses (train=1, eval=0)"
+    assert report["path"] is None
+    assert report["size_bytes"] is None
+    assert report["duration_seconds"] == 0.0
+
+
+@pytest.mark.parametrize(
+    ("frame_count", "expected_pose_source"),
+    [(10, "train"), (40, "eval")],
+)
+def test_run_render_picks_a_split_with_at_least_two_poses(
+    frame_count: int,
+    expected_pose_source: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    dataset = tmp_path / "dataset"
+    _write_transforms(dataset, frame_count)
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+    captured: dict[str, list[str]] = {}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        output = Path(command[command.index("--output-path") + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"fake-mp4")
+        return _FakeProcess()
+
+    monkeypatch.setattr(run_gpu_experiments.subprocess, "Popen", fake_popen)
+    report = run_gpu_experiments.run_render(config, tmp_path / "run", 0, timeout=30, dataset_dir=dataset)
+
+    command = captured["command"]
+    assert command[command.index("--pose-source") + 1] == expected_pose_source
+    assert report["error"] is None
+    assert report["size_bytes"] == len(b"fake-mp4")
+
+
 def _fake_training_report(config_path: Path) -> dict:
     return {
         "method": "nerfacto",
@@ -336,7 +402,7 @@ def test_run_experiment_adds_render_artifact(
     config = tmp_path / "config.yml"
     config.write_text("x", encoding="utf-8")
 
-    def fake_run_render(config_path, output_dir, physical_gpu, timeout):
+    def fake_run_render(config_path, output_dir, physical_gpu, timeout, dataset_dir=None):
         video = Path(output_dir) / "renders" / "trajectory.mp4"
         video.parent.mkdir(parents=True, exist_ok=True)
         video.write_bytes(b"mp4")
@@ -372,7 +438,7 @@ def test_run_experiment_render_failure_is_non_fatal(
     config = tmp_path / "config.yml"
     config.write_text("x", encoding="utf-8")
 
-    def fake_run_render(config_path, output_dir, physical_gpu, timeout):
+    def fake_run_render(config_path, output_dir, physical_gpu, timeout, dataset_dir=None):
         return {
             "path": str(tmp_path / "renders" / "trajectory.mp4"),
             "size_bytes": None,
@@ -390,4 +456,35 @@ def test_run_experiment_render_failure_is_non_fatal(
     assert entry["failure"] is None
     assert entry["render"]["error"] == "ns-render exited with code 1"
     assert "render failed: ns-render exited with code 1" in entry["warnings"]
+    assert not any(artifact["kind"] == "render" for artifact in entry["artifacts"])
+
+
+def test_run_experiment_records_render_skip_without_artifact(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fake_run_render(config_path, output_dir, physical_gpu, timeout, dataset_dir=None):
+        return {
+            "path": None,
+            "size_bytes": None,
+            "duration_seconds": 0.0,
+            "error": "skipped: fewer than 2 interpolation poses (train=1, eval=0)",
+            "cuda_visible_devices": str(physical_gpu),
+        }
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", fake_run_render)
+    entry = run_gpu_experiments.run_experiment(**_run_experiment_kwargs(tmp_path))
+
+    assert entry["status"] == "completed"
+    assert entry["render"] == {
+        "path": None,
+        "size_bytes": None,
+        "duration_seconds": 0.0,
+        "error": "skipped: fewer than 2 interpolation poses (train=1, eval=0)",
+        "cuda_visible_devices": "0",
+    }
     assert not any(artifact["kind"] == "render" for artifact in entry["artifacts"])
