@@ -248,6 +248,270 @@
       "tinycudann_available": false,
       "mlp_fallback_used": false,
       "init": "colmap_sparse_points"
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-nerfacto-every8-e6be4c75",
+      "method": "nerfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "every8",
+      "subset_size": 0,
+      "iterations": 100,
+      "status": "completed",
+      "duration_seconds": 66.210556,
+      "peak_gpu_memory_bytes": {
+        "0": 3417309184,
+        "1": 3145728
+      },
+      "metrics": {
+        "psnr": 13.24032211303711,
+        "ssim": 0.47345948219299316,
+        "lpips": 0.7465296387672424
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-every8-e6be4c75/renders/trajectory.mp4",
+        "size_bytes": null,
+        "duration_seconds": 23.148023,
+        "error": "/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:601: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  fx, fy = self.fx[true_indices].squeeze(-1), self.fy[true_indices].squeeze(-1)  # (num_rays,)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:602: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  cx, cy = self.cx[true_indices].squeeze(-1), self.cy[true_indices].squeeze(-1)  # (num_rays,)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:639: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  distortion_params = self.distortion_params[true_indices]\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:647: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  mask = (self.camera_type[true_indices] != CameraType.EQUIRECTANGULAR.value).squeeze(-1)  # (num_rays)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:669: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  c2w = self.camera_to_worlds[true_indices]\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:783: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  mask = (self.camera_type[true_indices] == CameraType.PERSPECTIVE.value).squeeze(-1)  # (num_rays)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torchmetrics/functional/image/lpips.py:293: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  self.load_state_dict(torch.load(model_path, map_location=\"cpu\"), strict=False)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/utils/eval_utils.py:62: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  loaded_state = torch.load(load_path, map_location=\"cpu\")\nTraceback (most recent call last):\n  File \"/kaggle/working/ThreeDee/.venv-gpu/bin/ns-render\", line 10, in <module>\n    sys.exit(entrypoint())\n             ^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 917, in entrypoint\n    tyro.cli(Commands).main()\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 624, in main\n    camera_path = get_interpolated_camera_path(\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_paths.py\", line 42, in get_interpolated_camera_path\n    poses, Ks = get_interpolated_poses_many(poses, Ks, steps_per_transition=steps, order_poses=order_poses)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_utils.py\", line 275, in get_interpolated_poses_many\n    traj = np.stack(traj, axis=0)\n           ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/numpy/_core/shape_base.py\", line 454, in stack\n    raise ValueError('need at least one array to stack')\nValueError: need at least one array to stack",
+        "cuda_visible_devices": "0"
+      },
+      "warnings": [
+        "render failed: /kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:601: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  fx, fy = self.fx[true_indices].squeeze(-1), self.fy[true_indices].squeeze(-1)  # (num_rays,)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:602: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  cx, cy = self.cx[true_indices].squeeze(-1), self.cy[true_indices].squeeze(-1)  # (num_rays,)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:639: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  distortion_params = self.distortion_params[true_indices]\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:647: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  mask = (self.camera_type[true_indices] != CameraType.EQUIRECTANGULAR.value).squeeze(-1)  # (num_rays)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:669: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  c2w = self.camera_to_worlds[true_indices]\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/cameras.py:783: UserWarning: Using a non-tuple sequence for multidimensional indexing is deprecated and will be changed in pytorch 2.9; use x[tuple(seq)] instead of x[seq]. In pytorch 2.9 this will be interpreted as tensor index, x[torch.tensor(seq)], which will result either in an error or a different result (Triggered internally at /__w/pytorch/pytorch/torch/csrc/autograd/python_variable_indexing.cpp:356.)\n  mask = (self.camera_type[true_indices] == CameraType.PERSPECTIVE.value).squeeze(-1)  # (num_rays)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torchmetrics/functional/image/lpips.py:293: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  self.load_state_dict(torch.load(model_path, map_location=\"cpu\"), strict=False)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/utils/eval_utils.py:62: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  loaded_state = torch.load(load_path, map_location=\"cpu\")\nTraceback (most recent call last):\n  File \"/kaggle/working/ThreeDee/.venv-gpu/bin/ns-render\", line 10, in <module>\n    sys.exit(entrypoint())\n             ^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 917, in entrypoint\n    tyro.cli(Commands).main()\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 624, in main\n    camera_path = get_interpolated_camera_path(\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_paths.py\", line 42, in get_interpolated_camera_path\n    poses, Ks = get_interpolated_poses_many(poses, Ks, steps_per_transition=steps, order_poses=order_poses)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_utils.py\", line 275, in get_interpolated_poses_many\n    traj = np.stack(traj, axis=0)\n           ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/numpy/_core/shape_base.py\", line 454, in stack\n    raise ValueError('need at least one array to stack')\nValueError: need at least one array to stack"
+      ],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-every8-e6be4c75/every8/nerfacto/2026-12-14_060329/nerfstudio_models/step-000000099.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7766
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000099.ckpt",
+          "size_bytes": 242861505
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stdout.log",
+          "size_bytes": 21785
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stderr.log",
+          "size_bytes": 6841
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 546
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-14T06:05:46.881764+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": true,
+      "init": null
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-splatfacto-every8-cdf69296",
+      "method": "splatfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "every8",
+      "subset_size": 0,
+      "iterations": 100,
+      "status": "completed",
+      "duration_seconds": 1098.215113,
+      "peak_gpu_memory_bytes": {
+        "0": 3145728,
+        "1": 271581184
+      },
+      "metrics": {
+        "psnr": 14.288445472717285,
+        "ssim": 0.5180476307868958,
+        "lpips": 0.6944905519485474
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-every8-cdf69296/renders/trajectory.mp4",
+        "size_bytes": null,
+        "duration_seconds": 13.256372,
+        "error": "/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torchmetrics/functional/image/lpips.py:293: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  self.load_state_dict(torch.load(model_path, map_location=\"cpu\"), strict=False)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/utils/eval_utils.py:62: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  loaded_state = torch.load(load_path, map_location=\"cpu\")\nTraceback (most recent call last):\n  File \"/kaggle/working/ThreeDee/.venv-gpu/bin/ns-render\", line 10, in <module>\n    sys.exit(entrypoint())\n             ^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 917, in entrypoint\n    tyro.cli(Commands).main()\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 624, in main\n    camera_path = get_interpolated_camera_path(\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_paths.py\", line 42, in get_interpolated_camera_path\n    poses, Ks = get_interpolated_poses_many(poses, Ks, steps_per_transition=steps, order_poses=order_poses)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_utils.py\", line 275, in get_interpolated_poses_many\n    traj = np.stack(traj, axis=0)\n           ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/numpy/_core/shape_base.py\", line 454, in stack\n    raise ValueError('need at least one array to stack')\nValueError: need at least one array to stack",
+        "cuda_visible_devices": "1"
+      },
+      "warnings": [
+        "render failed: /kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torch/jit/_script.py:1491: FutureWarning: `torch.jit.script` is deprecated. Please switch to `torch.compile` or `torch.export`.\n  warnings.warn(\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:32: FutureWarning: `torch.cuda.amp.custom_fwd(args...)` is deprecated. Please use `torch.amp.custom_fwd(args..., device_type='cuda')` instead.\n  @custom_fwd(cast_inputs=torch.float32)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/field_components/activations.py:38: FutureWarning: `torch.cuda.amp.custom_bwd(args...)` is deprecated. Please use `torch.amp.custom_bwd(args..., device_type='cuda')` instead.\n  @custom_bwd\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/torchmetrics/functional/image/lpips.py:293: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  self.load_state_dict(torch.load(model_path, map_location=\"cpu\"), strict=False)\n/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/utils/eval_utils.py:62: UserWarning: Environment variable TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD detected, since the`weights_only` argument was not explicitly passed to `torch.load`, forcing weights_only=False.\n  loaded_state = torch.load(load_path, map_location=\"cpu\")\nTraceback (most recent call last):\n  File \"/kaggle/working/ThreeDee/.venv-gpu/bin/ns-render\", line 10, in <module>\n    sys.exit(entrypoint())\n             ^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 917, in entrypoint\n    tyro.cli(Commands).main()\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/scripts/render.py\", line 624, in main\n    camera_path = get_interpolated_camera_path(\n                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_paths.py\", line 42, in get_interpolated_camera_path\n    poses, Ks = get_interpolated_poses_many(poses, Ks, steps_per_transition=steps, order_poses=order_poses)\n                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/nerfstudio/cameras/camera_utils.py\", line 275, in get_interpolated_poses_many\n    traj = np.stack(traj, axis=0)\n           ^^^^^^^^^^^^^^^^^^^^^^\n  File \"/kaggle/working/ThreeDee/.venv-gpu/lib/python3.11/site-packages/numpy/_core/shape_base.py\", line 454, in stack\n    raise ValueError('need at least one array to stack')\nValueError: need at least one array to stack"
+      ],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-every8-cdf69296/every8/splatfacto/2026-12-14_060555/nerfstudio_models/step-000000099.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7796
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000099.ckpt",
+          "size_bytes": 21380713
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stdout.log",
+          "size_bytes": 20302
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stderr.log",
+          "size_bytes": 1935
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 548
+        },
+        {
+          "kind": "gaussian_ply",
+          "relative_path": "splat.ply",
+          "size_bytes": 4022416
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-14T06:24:53.091923+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": false,
+      "init": "colmap_sparse_points"
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-nerfacto-full-11d409e7",
+      "method": "nerfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "full",
+      "subset_size": 0,
+      "iterations": 500,
+      "status": "completed",
+      "duration_seconds": 209.199451,
+      "peak_gpu_memory_bytes": {
+        "0": 3417309184,
+        "1": 3145728
+      },
+      "metrics": {
+        "psnr": 20.229833602905273,
+        "ssim": 0.650836706161499,
+        "lpips": 0.5296378135681152
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-full-11d409e7/renders/trajectory.mp4",
+        "size_bytes": 952771,
+        "duration_seconds": 515.074052,
+        "error": null,
+        "cuda_visible_devices": "0"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-full-11d409e7/room_s4_1200/nerfacto/2026-12-14_062534/nerfstudio_models/step-000000499.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7751
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000499.ckpt",
+          "size_bytes": 242889729
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stdout.log",
+          "size_bytes": 64779
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stderr.log",
+          "size_bytes": 6057
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 635
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 952771
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-14T06:41:41.985495+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": true,
+      "init": null
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-splatfacto-full-e13ed207",
+      "method": "splatfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "full",
+      "subset_size": 0,
+      "iterations": 500,
+      "status": "completed",
+      "duration_seconds": 31.259298,
+      "peak_gpu_memory_bytes": {
+        "0": 3145728,
+        "1": 9371123712
+      },
+      "metrics": {
+        "psnr": 21.50990104675293,
+        "ssim": 0.7194392085075378,
+        "lpips": 0.5199424624443054
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-full-e13ed207/renders/trajectory.mp4",
+        "size_bytes": 465429,
+        "duration_seconds": 21.999855,
+        "error": null,
+        "cuda_visible_devices": "1"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-full-e13ed207/room_s4_1200/splatfacto/2026-12-14_064150/nerfstudio_models/step-000000499.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7781
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000499.ckpt",
+          "size_bytes": 21380713
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stdout.log",
+          "size_bytes": 73708
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stderr.log",
+          "size_bytes": 1826
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 623
+        },
+        {
+          "kind": "gaussian_ply",
+          "relative_path": "splat.ply",
+          "size_bytes": 4021424
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 465429
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-14T06:43:12.815549+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": false,
+      "init": "colmap_sparse_points"
     }
   ],
   "colmap": {
@@ -259,7 +523,7 @@
     "succeeded": true,
     "registered_images": 78,
     "total_images": 78,
-    "sparse_points": 16147,
+    "sparse_points": 16213,
     "log_path": "colmap.log",
     "error_message": null
   }
