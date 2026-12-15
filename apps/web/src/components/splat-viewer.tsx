@@ -39,6 +39,10 @@ function errorText(error: unknown): string {
 export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatCloud }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const resetRef = useRef<() => void>(() => {});
+  // Disposal is async; in StrictMode the next viewer must not be created until
+  // the previous one has finished disposing, or the library removes DOM nodes
+  // that belong to the new instance and its sort worker never starts.
+  const disposeChainRef = useRef<Promise<void>>(Promise.resolve());
   const [background, setBackground] = useState<BackgroundName>("dark");
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ fraction: number; message: string } | null>(null);
@@ -63,69 +67,83 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
     let disposed = false;
     let viewer: Viewer | null = null;
 
-    try {
-      viewer = new Viewer({
-        rootElement: mount,
-        cameraUp: [0, 1, 0],
-        initialCameraPosition: frame.position,
-        initialCameraLookAt: frame.target,
-        // SharedArrayBuffer needs cross-origin isolation (COOP/COEP); without it
-        // the sorter falls back to copying memory through postMessage.
-        sharedMemoryForWorkers: window.crossOriginIsolated,
-        gpuAcceleratedSort: true,
-        selfDrivenMode: true,
-        useBuiltInControls: true,
-        logLevel: LogLevel.None,
-      });
-      viewer.camera.near = frame.near;
-      viewer.camera.far = frame.far;
-      viewer.camera.updateProjectionMatrix();
-      resetRef.current = () => {
-        viewer?.camera.position.set(...frame.position);
-        viewer?.controls?.target.set(...frame.target);
-        viewer?.controls?.update();
-      };
-    } catch (err) {
-      URL.revokeObjectURL(objectUrl);
-      setError(
-        `The splat renderer could not start (WebGL2 is required): ${errorText(err)}`,
-      );
-      return;
-    }
+    const setup = async () => {
+      await disposeChainRef.current.catch(() => undefined);
+      if (disposed) {
+        URL.revokeObjectURL(objectUrl);
+        return;
+      }
 
-    setProgress({ fraction: 0, message: "Loading splats…" });
-    viewer
-      .addSplatScene(objectUrl, {
-        format: SceneFormat.Ply,
-        showLoadingUI: false,
-        onProgress: (percent) => {
-          if (!disposed) {
-            setProgress({
-              fraction: Math.max(0, Math.min(1, percent / 100)),
-              message: `Loading splats… ${Math.round(percent)}%`,
-            });
-          }
-        },
-      })
-      .then(() => {
-        if (disposed) return;
-        setProgress(null);
-        viewer?.start();
-      })
-      .catch((err: unknown) => {
-        if (disposed) return;
-        setProgress(null);
-        setError(`Could not load the splat file: ${errorText(err)}`);
-      });
+      try {
+        viewer = new Viewer({
+          rootElement: mount,
+          cameraUp: [0, 1, 0],
+          initialCameraPosition: frame.position,
+          initialCameraLookAt: frame.target,
+          // SharedArrayBuffer needs cross-origin isolation (COOP/COEP); without it
+          // the sorter falls back to copying memory through postMessage.
+          sharedMemoryForWorkers: window.crossOriginIsolated,
+          selfDrivenMode: true,
+          useBuiltInControls: true,
+          logLevel: LogLevel.None,
+        });
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        setError(
+          `The splat renderer could not start (WebGL2 is required): ${errorText(err)}`,
+        );
+        return;
+      }
+
+      const active = viewer;
+      active.camera.near = frame.near;
+      active.camera.far = frame.far;
+      active.camera.updateProjectionMatrix();
+      resetRef.current = () => {
+        active.camera.position.set(...frame.position);
+        active.controls?.target.set(...frame.target);
+        active.controls?.update();
+      };
+
+      setProgress({ fraction: 0, message: "Loading splats…" });
+      try {
+        await active.addSplatScene(objectUrl, {
+          format: SceneFormat.Ply,
+          showLoadingUI: false,
+          onProgress: (percent) => {
+            if (!disposed) {
+              setProgress({
+                fraction: Math.max(0, Math.min(1, percent / 100)),
+                message: `Loading splats… ${Math.round(percent)}%`,
+              });
+            }
+          },
+        });
+      } catch (err) {
+        if (!disposed) {
+          setProgress(null);
+          setError(`Could not load the splat file: ${errorText(err)}`);
+        }
+        return;
+      }
+      if (disposed) return;
+      setProgress(null);
+      active.start();
+    };
+    void setup();
 
     return () => {
       disposed = true;
       URL.revokeObjectURL(objectUrl);
       resetRef.current = () => {};
-      if (viewer) {
-        viewer.stop();
-        void viewer.dispose();
-      }
+      const current = viewer;
+      disposeChainRef.current = disposeChainRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          if (!current) return;
+          current.stop();
+          await current.dispose();
+        });
     };
   }, [blob, cloud]);
 
