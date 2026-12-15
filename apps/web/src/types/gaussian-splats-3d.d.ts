@@ -25,6 +25,9 @@ declare module "@mkkellogg/gaussian-splats-3d" {
     sharedMemoryForWorkers?: boolean;
     gpuAcceleratedSort?: boolean;
     ignoreDevicePixelRatio?: boolean;
+    antialiased?: boolean;
+    focalAdjustment?: number;
+    splatAlphaRemovalThreshold?: number;
     logLevel?: number;
   }
 

@@ -83,6 +83,8 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
           // SharedArrayBuffer needs cross-origin isolation (COOP/COEP); without it
           // the sorter falls back to copying memory through postMessage.
           sharedMemoryForWorkers: window.crossOriginIsolated,
+          antialiased: true,
+          focalAdjustment: 2.0,
           selfDrivenMode: true,
           useBuiltInControls: true,
           logLevel: LogLevel.None,
