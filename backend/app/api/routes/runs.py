@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 
@@ -478,11 +479,11 @@ def _run_to_dict(run: Run) -> dict:
             and heartbeat_age is not None
             and heartbeat_age < HEARTBEAT_ALIVE_SECONDS
         ),
-        "heartbeat_at": run.heartbeat_at.isoformat() if run.heartbeat_at else None,
+        "heartbeat_at": iso_utc(run.heartbeat_at),
         "heartbeat_age_seconds": round(heartbeat_age, 1) if heartbeat_age is not None else None,
-        "created_at": run.created_at.isoformat() if run.created_at else None,
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "created_at": iso_utc(run.created_at),
+        "started_at": iso_utc(run.started_at),
+        "finished_at": iso_utc(run.finished_at),
     }
 
 

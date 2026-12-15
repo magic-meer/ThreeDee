@@ -193,8 +193,9 @@ class JobQueue:
     def release(self, job_id: str, status: str, **fields: Any) -> bool:
         """Mark a claimed run as training, queued again, or finished.
 
-        ``worker_id`` is cleared only when the run leaves this worker (terminal
-        state or re-queued), so a run being trained keeps its owner visible.
+        ``worker_id`` and ``heartbeat_at`` are cleared only when the run leaves
+        this worker (terminal state or re-queued), so a run being trained keeps
+        its owner and heartbeat visible.
         Returns False when this worker no longer owns the run (its lease was
         recovered by another worker), so a stale worker cannot clobber it.
         """
@@ -206,8 +207,8 @@ class JobQueue:
             values: dict[str, Any] = {"status": status}
             if status in TERMINAL_STATUSES or status == "QUEUED":
                 values["worker_id"] = None
-            if status == "QUEUED":
                 values["heartbeat_at"] = None
+            if status == "QUEUED":
                 values["started_at"] = None
             if status in TERMINAL_STATUSES:
                 values["finished_at"] = _now()

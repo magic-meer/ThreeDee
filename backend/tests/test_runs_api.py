@@ -283,6 +283,22 @@ def test_run_detail_includes_progress_error_and_timestamps(client):
     assert body["created_at"] is not None
 
 
+def test_api_timestamps_are_utc_iso8601(client):
+    _seed_run(status="COMPLETED", heartbeat_at=datetime.now(timezone.utc))
+
+    detail = client.get("/api/v1/runs/run-1").json()
+    assert detail["created_at"].endswith("+00:00")
+    assert detail["heartbeat_at"].endswith("+00:00")
+
+    listed = client.get("/api/v1/runs").json()["runs"]
+    assert listed[0]["created_at"].endswith("+00:00")
+
+    comparison = client.post(
+        "/api/v1/comparisons", json={"project_id": "proj-1", "title": "Compare"}
+    ).json()
+    assert comparison["created_at"].endswith("+00:00")
+
+
 def test_websocket_snapshot_then_status_and_progress_events(client, monkeypatch):
     monkeypatch.setattr(websocket_module, "WS_POLL_SECONDS", 0.05)
     _seed_run(

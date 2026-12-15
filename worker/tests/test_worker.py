@@ -115,6 +115,7 @@ def test_release_sets_terminal_status(db_url, tmp_path):
     assert stored is not None
     assert stored["status"] == "COMPLETED"
     assert stored["worker_id"] is None
+    assert stored["heartbeat_at"] is None
     assert stored["finished_at"] is not None
 
 
@@ -443,6 +444,7 @@ def test_m3_pending_gpu_validation_is_distinct_from_failed(db_url, tmp_path):
 
     stored = queue.get_run(run["id"])
     assert stored["status"] == "PENDING_GPU_VALIDATION"
+    assert stored["heartbeat_at"] is None
     assert stored["finished_at"] is not None
 
 

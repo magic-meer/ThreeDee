@@ -7,6 +7,7 @@ import uuid
 
 from fastapi import APIRouter, HTTPException
 
+from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Comparison, Project
 
@@ -19,7 +20,7 @@ def _comparison_to_dict(comparison: Comparison) -> dict:
         "title": comparison.title,
         "project_id": comparison.project_id,
         "run_ids": json.loads(comparison.run_ids_json) if comparison.run_ids_json else [],
-        "created_at": comparison.created_at.isoformat() if comparison.created_at else None,
+        "created_at": iso_utc(comparison.created_at),
     }
 
 
