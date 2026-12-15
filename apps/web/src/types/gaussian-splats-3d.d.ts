@@ -27,7 +27,9 @@ declare module "@mkkellogg/gaussian-splats-3d" {
     ignoreDevicePixelRatio?: boolean;
     antialiased?: boolean;
     focalAdjustment?: number;
-    splatAlphaRemovalThreshold?: number;
+    kernel2DSize?: number;
+    maxScreenSpaceSplatSize?: number;
+    sphericalHarmonicsDegree?: number;
     logLevel?: number;
   }
 
@@ -35,6 +37,7 @@ declare module "@mkkellogg/gaussian-splats-3d" {
     format?: number;
     showLoadingUI?: boolean;
     progressiveLoad?: boolean;
+    splatAlphaRemovalThreshold?: number;
     onProgress?: (
       percentComplete: number,
       percentCompleteLabel: string,
