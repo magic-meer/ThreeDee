@@ -512,6 +512,276 @@
       "tinycudann_available": false,
       "mlp_fallback_used": false,
       "init": "colmap_sparse_points"
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-nerfacto-every8-e53ddf2d",
+      "method": "nerfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "every8",
+      "subset_size": 0,
+      "iterations": 100,
+      "status": "completed",
+      "duration_seconds": 64.323718,
+      "peak_gpu_memory_bytes": {
+        "0": 3417309184,
+        "1": 3145728
+      },
+      "metrics": {
+        "psnr": 13.394698143005371,
+        "ssim": 0.48701727390289307,
+        "lpips": 0.7400723099708557
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-every8-e53ddf2d/renders/trajectory.mp4",
+        "size_bytes": 1015450,
+        "duration_seconds": 673.134899,
+        "error": null,
+        "cuda_visible_devices": "0"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-every8-e53ddf2d/every8/nerfacto/2026-12-15_085249/nerfstudio_models/step-000000099.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7766
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000099.ckpt",
+          "size_bytes": 242861505
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stdout.log",
+          "size_bytes": 21785
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stderr.log",
+          "size_bytes": 6845
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 548
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 1015450
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-15T09:05:55.131715+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": true,
+      "init": null
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-splatfacto-every8-9ad3554a",
+      "method": "splatfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "every8",
+      "subset_size": 0,
+      "iterations": 100,
+      "status": "completed",
+      "duration_seconds": 1119.226691,
+      "peak_gpu_memory_bytes": {
+        "0": 3145728,
+        "1": 271581184
+      },
+      "metrics": {
+        "psnr": 14.058135032653809,
+        "ssim": 0.5081619620323181,
+        "lpips": 0.6942512392997742
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-every8-9ad3554a/renders/trajectory.mp4",
+        "size_bytes": 341772,
+        "duration_seconds": 20.847333,
+        "error": null,
+        "cuda_visible_devices": "1"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-every8-9ad3554a/every8/splatfacto/2026-12-15_090603/nerfstudio_models/step-000000099.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7796
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000000099.ckpt",
+          "size_bytes": 21371753
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stdout.log",
+          "size_bytes": 20302
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stderr.log",
+          "size_bytes": 1935
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 547
+        },
+        {
+          "kind": "gaussian_ply",
+          "relative_path": "splat.ply",
+          "size_bytes": 4019440
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 341772
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-15T09:25:30.163127+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": false,
+      "init": "colmap_sparse_points"
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-nerfacto-full-100671c2",
+      "method": "nerfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "full",
+      "subset_size": 0,
+      "iterations": 20000,
+      "status": "completed",
+      "duration_seconds": 7456.531708,
+      "peak_gpu_memory_bytes": {
+        "0": 14276362240,
+        "1": 3145728
+      },
+      "metrics": {
+        "psnr": 18.905153274536133,
+        "ssim": 0.6450120210647583,
+        "lpips": 0.38555118441581726
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-full-100671c2/renders/trajectory.mp4",
+        "size_bytes": 1263072,
+        "duration_seconds": 509.107841,
+        "error": null,
+        "cuda_visible_devices": "0"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-nerfacto-full-100671c2/room_s4_1200/nerfacto/2026-12-15_092611/nerfstudio_models/step-000019999.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7753
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000019999.ckpt",
+          "size_bytes": 242889729
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stdout.log",
+          "size_bytes": 2660360
+        },
+        {
+          "kind": "log",
+          "relative_path": "nerfacto-train.stderr.log",
+          "size_bytes": 9833
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 634
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 1263072
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-15T11:42:58.202804+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": true,
+      "init": null
+    },
+    {
+      "run_id": "phase1_5-mipnerf360_room-splatfacto-full-86d6a6b3",
+      "method": "splatfacto",
+      "scene": "mipnerf360_room",
+      "subset_tag": "full",
+      "subset_size": 0,
+      "iterations": 20000,
+      "status": "completed",
+      "duration_seconds": 1271.077607,
+      "peak_gpu_memory_bytes": {
+        "0": 3145728,
+        "1": 10432282624
+      },
+      "metrics": {
+        "psnr": 27.594018936157227,
+        "ssim": 0.8781766891479492,
+        "lpips": 0.1673862338066101
+      },
+      "render": {
+        "path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-full-86d6a6b3/renders/trajectory.mp4",
+        "size_bytes": 1338848,
+        "duration_seconds": 21.455189,
+        "error": null,
+        "cuda_visible_devices": "1"
+      },
+      "warnings": [],
+      "checkpoint_path": "/kaggle/working/ThreeDee/kaggle/runs/phase1_5-mipnerf360_room-splatfacto-full-86d6a6b3/room_s4_1200/splatfacto/2026-12-15_114306/nerfstudio_models/step-000019999.ckpt",
+      "artifacts": [
+        {
+          "kind": "config",
+          "relative_path": "config.yml",
+          "size_bytes": 7783
+        },
+        {
+          "kind": "checkpoint",
+          "relative_path": "step-000019999.ckpt",
+          "size_bytes": 371361325
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stdout.log",
+          "size_bytes": 2685952
+        },
+        {
+          "kind": "log",
+          "relative_path": "splatfacto-train.stderr.log",
+          "size_bytes": 1826
+        },
+        {
+          "kind": "report",
+          "relative_path": "eval_metrics.json",
+          "size_bytes": 621
+        },
+        {
+          "kind": "gaussian_ply",
+          "relative_path": "splat.ply",
+          "size_bytes": 126603857
+        },
+        {
+          "kind": "render",
+          "relative_path": "renders/trajectory.mp4",
+          "size_bytes": 1338848
+        }
+      ],
+      "failure": null,
+      "checked_at": "2026-12-15T12:05:29.524169+00:00",
+      "tinycudann_available": false,
+      "mlp_fallback_used": false,
+      "init": "colmap_sparse_points"
     }
   ],
   "colmap": {
@@ -523,7 +793,7 @@
     "succeeded": true,
     "registered_images": 78,
     "total_images": 78,
-    "sparse_points": 16213,
+    "sparse_points": 16201,
     "log_path": "colmap.log",
     "error_message": null
   }
