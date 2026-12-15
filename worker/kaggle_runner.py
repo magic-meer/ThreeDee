@@ -1,0 +1,250 @@
+"""Kaggle execution support for worker runs.
+
+A run selects Kaggle through its ``config_json``::
+
+    {"execution_target": "kaggle", "iterations": 30000, "stride": 1,
+     "max_side": 1600, "smoke_stride": 8}
+
+This module builds the capture dataset bundle and kernel directory, copies the
+downloaded output bundle into the run directory, and records its metrics and
+artifacts. The Kaggle client itself is injected by the worker so tests can run
+against a fake.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from backend.app.api.routes.runs import _import_artifacts, _import_metrics, _max_import_bytes
+from backend.app.db.models import Artifact, Metric
+from backend.app.db.session import get_session
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+REMOTE_DIR = REPO_ROOT / "kaggle" / "remote"
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+KERNEL_METADATA_FILE = "kernel-metadata.json"
+RESULT_MANIFEST_FILE = "result_manifest.json"
+DEFAULT_POLL_SECONDS = 60.0
+COPY_CHUNK = 1024 * 1024
+SLUG_LIMIT = 50
+
+# Defaults for a run that does not override them in config_json.
+DEFAULT_ITERATIONS = 30000
+DEFAULT_STRIDE = 1
+DEFAULT_MAX_SIDE = 1600
+DEFAULT_SMOKE_STRIDE = 8
+
+METRIC_NAMES = ("psnr", "ssim", "lpips")
+
+
+class KaggleRunError(RuntimeError):
+    """A kaggle run failed for a reason worth reporting verbatim."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def poll_seconds() -> float:
+    raw = os.environ.get("KAGGLE_POLL_SECONDS", "").strip()
+    try:
+        value = float(raw) if raw else DEFAULT_POLL_SECONDS
+    except ValueError:
+        value = DEFAULT_POLL_SECONDS
+    return max(0.0, value)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _positive_int(config: dict[str, Any], name: str, default: int) -> int:
+    value = config.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise KaggleRunError(
+            "KAGGLE_INVALID_CONFIG", f"{name} must be a positive integer, got {value!r}"
+        )
+    return value
+
+
+def kaggle_config(run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+    """The driver's config.json, validated before anything is uploaded."""
+    method = str(run.get("method") or "")
+    if method not in ("nerfacto", "splatfacto"):
+        raise KaggleRunError(
+            "KAGGLE_INVALID_CONFIG",
+            f"method {method!r} is not supported on Kaggle (nerfacto, splatfacto)",
+        )
+    return {
+        "method": method,
+        "iterations": _positive_int(config, "iterations", DEFAULT_ITERATIONS),
+        "stride": _positive_int(config, "stride", DEFAULT_STRIDE),
+        "max_side": _positive_int(config, "max_side", DEFAULT_MAX_SIDE),
+        "smoke_stride": _positive_int(config, "smoke_stride", DEFAULT_SMOKE_STRIDE),
+    }
+
+
+def build_bundle(dataset_path: str | Path, config: dict[str, Any], bundle_dir: Path) -> int:
+    """Copy the capture images into ``bundle_dir/images`` and write config.json."""
+    source = Path(dataset_path)
+    images = (
+        sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+        if source.is_dir()
+        else []
+    )
+    if not images:
+        raise KaggleRunError(
+            "KAGGLE_DATASET_EMPTY", f"no .jpg/.jpeg/.png images found in {source}"
+        )
+    images_dir = bundle_dir / "images"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    for image in images:
+        shutil.copy2(image, images_dir / image.name)
+    _write_json(bundle_dir / "config.json", config)
+    return len(images)
+
+
+def _slug(value: str, limit: int) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
+    return cleaned[:limit].strip("-")
+
+
+def run_slug(prefix: str, run_id: str, limit: int = SLUG_LIMIT) -> str:
+    """Kaggle-safe slug that stays unique per run even after truncation."""
+    digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:8]
+    head = _slug(prefix, limit - len(digest) - 1) or "run"
+    return f"{head}-{digest}"
+
+
+def dataset_slug(run_id: str) -> str:
+    return run_slug("threedee-data", run_id)
+
+
+def build_kernel_dir(
+    kernel_dir: Path,
+    *,
+    username: str,
+    kernel_prefix: str,
+    run_id: str,
+    dataset_ref: str,
+) -> str:
+    """Fill the kernel template, copy driver.py and return the kernel reference."""
+    template = json.loads((REMOTE_DIR / "kernel-metadata.template.json").read_text(encoding="utf-8"))
+    if not isinstance(template, dict):
+        raise KaggleRunError("KAGGLE_INVALID_KERNEL", "kernel metadata template is not an object")
+    kernel_ref = f"{username}/{run_slug(kernel_prefix, run_id)}"
+    template.update(
+        {
+            "id": kernel_ref,
+            "title": f"ThreeDee {run_id}"[:SLUG_LIMIT],
+            "dataset_sources": [dataset_ref],
+            "enable_gpu": True,
+            "enable_internet": True,
+        }
+    )
+    kernel_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REMOTE_DIR / "driver.py", kernel_dir / "driver.py")
+    _write_json(kernel_dir / KERNEL_METADATA_FILE, template)
+    return kernel_ref
+
+
+def copy_output_bundle(source: Path, target: Path, manifest_path: Path) -> list[str]:
+    """Copy the downloaded kernel output into the run directory.
+
+    Regular files only (no symlinks), with the same total-size cap the import
+    endpoint enforces. ``result_manifest.json`` is also written to the run's
+    manifest path when the two differ.
+    """
+    limit = _max_import_bytes()
+    warnings: list[str] = []
+    total = 0
+    target.mkdir(parents=True, exist_ok=True)
+    for path in sorted(p for p in source.rglob("*") if p.is_file()):
+        relative = path.relative_to(source)
+        if path.is_symlink():
+            warnings.append(f"{relative}: symlink skipped")
+            continue
+        destination = target / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("rb") as src, destination.open("wb") as dst:
+            while chunk := src.read(COPY_CHUNK):
+                total += len(chunk)
+                if total > limit:
+                    raise KaggleRunError(
+                        "KAGGLE_OUTPUT_TOO_LARGE",
+                        f"downloaded output exceeds MAX_IMPORT_MB ({limit // (1024 * 1024)})",
+                    )
+                dst.write(chunk)
+    bundled_manifest = target / RESULT_MANIFEST_FILE
+    if bundled_manifest.is_file() and bundled_manifest.resolve() != manifest_path.resolve():
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(bundled_manifest, manifest_path)
+    return warnings
+
+
+def persist_run_records(run_id: str, manifest: dict[str, Any], output_dir: Path) -> list[str]:
+    """Store only measured metrics and present artifacts as Metric/Artifact rows."""
+    warnings: list[str] = []
+    metrics = _import_metrics(manifest, warnings)
+    artifacts = _import_artifacts(manifest, output_dir, warnings)
+    session = get_session()
+    try:
+        session.query(Metric).filter(Metric.run_id == run_id).delete()
+        session.query(Artifact).filter(Artifact.run_id == run_id).delete()
+        for metric in metrics:
+            session.add(Metric(run_id=run_id, **metric))
+        for artifact in artifacts:
+            session.add(Artifact(run_id=run_id, **artifact))
+        session.commit()
+    finally:
+        session.close()
+    return warnings
+
+
+def write_failure_manifest(
+    path: Path,
+    *,
+    run: dict[str, Any],
+    code: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """Honest failure bundle: null metrics, the exact error, no invented values."""
+    method = run.get("method") or "unknown"
+    _write_json(
+        path,
+        {
+            "schema_version": "1.0",
+            "job_id": run["id"],
+            "method": method,
+            "status": "failed",
+            "is_mock": False,
+            "finished_at": _now_iso(),
+            "metrics": {
+                name: {
+                    "name": name,
+                    "value": None,
+                    "unit": "dB" if name == "psnr" else "score",
+                    "split": "eval",
+                    "measured": False,
+                }
+                for name in METRIC_NAMES
+            },
+            "artifacts": [],
+            "failure": {"code": code, "message": message, "details": details or {}},
+        },
+    )

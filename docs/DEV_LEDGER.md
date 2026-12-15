@@ -28,6 +28,8 @@ Post-submission roadmap progress. One entry per completed task. Status values: `
 
 | Kaggle remote driver | Static kernel that reconstructs from a Kaggle dataset | done (code-side) | `kaggle/remote/driver.py`: discovers the input dataset, validates config.json (method/iterations/stride/max_side/smoke_stride), clones/pulls the repo, provisions `.venv-gpu`, prepares images, COLMAP via `_prepare_dataset`, writes sparse_pc.ply, runs `run_experiment` on GPU 0, publishes manifest/PLY/metrics/summary with honest nulls on failure. 33/33 local checks; unverified on a real Kaggle push. |
 
+| Kaggle execution (worker) | Runs dispatched to Kaggle from the app | done (code-side) | `config.execution_target` ("local" default, unknown values fail). Kaggle path: bundle images + config.json → dataset → kernel push (GPU/internet) → poll with heartbeats (stops on CANCELLING/lease loss) → download → metrics/artifacts persisted. Requires `KAGGLE_EXECUTION_ENABLED` + credentials, else fails fast (`KAGGLE_EXECUTION_DISABLED`/`KAGGLE_NOT_CONFIGURED`). Kernel ERROR recorded honestly. 6 new tests; worker+backend suite 139 passed. Real token round-trip still unverified. |
+
 ## Verification snapshots
 - Engine suite (from `engine/`): `82 passed, 1 skipped` (the README's old "90" count is stale).
 - Backend suite: `68 passed` (after B5 fixes).

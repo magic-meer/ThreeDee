@@ -1,0 +1,339 @@
+"""Kaggle execution path in the worker, driven by a fake Kaggle client."""
+
+from __future__ import annotations
+
+import json
+import re
+import uuid
+from pathlib import Path
+
+import pytest
+
+from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
+from backend.app.db.session import get_session, init_db
+from worker.executor import JobExecutor
+from worker.kaggle_runner import run_slug
+from worker.main import Worker
+from worker.queue import JobQueue
+
+PLY_BYTES = (
+    b"ply\nformat ascii 1.0\nelement vertex 1\n"
+    b"property float x\nproperty float y\nproperty float z\n"
+    b"end_header\n0 0 0\n"
+)
+
+
+@pytest.fixture
+def db_url(tmp_path):
+    url = f"sqlite:///{tmp_path / 'kaggle_worker_test.db'}"
+    init_db(url)
+    return url
+
+
+@pytest.fixture
+def kaggle_env(monkeypatch):
+    monkeypatch.setenv("KAGGLE_USERNAME", "alice")
+    monkeypatch.setenv("KAGGLE_KEY", "secret")
+    monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "true")
+    monkeypatch.setenv("KAGGLE_POLL_SECONDS", "0")
+
+
+def _manifest(**overrides) -> dict:
+    manifest = {
+        "schema_version": "1.0",
+        "job_id": "kaggle-job-1",
+        "method": "nerfacto",
+        "status": "completed",
+        "started_at": "2026-01-02T03:04:05Z",
+        "finished_at": "2026-01-02T03:10:00Z",
+        "training_summary": {"duration_seconds": 12.5},
+        "metrics": {
+            "psnr": {"name": "psnr", "value": 19.32, "unit": "dB", "split": "eval"},
+            "ssim": {"name": "ssim", "value": None},
+        },
+        "artifacts": [
+            {"kind": "gaussian_ply", "relative_path": "splat.ply", "mime_type": "application/octet-stream"}
+        ],
+    }
+    manifest.update(overrides)
+    return manifest
+
+
+class FakeKaggleClient:
+    """Duck-typed stand-in for backend KaggleClient; records every call."""
+
+    def __init__(self, statuses=("COMPLETE",), failure=None, output_files=None, on_status=None):
+        self.statuses = list(statuses)
+        self.failure = failure
+        self.output_files = dict(output_files or {})
+        self.on_status = on_status
+        self.datasets: list[tuple[str, Path]] = []
+        self.kernels: list[Path] = []
+        self.status_calls: list[str] = []
+        self.bundle_config: dict | None = None
+        self.bundle_images: list[str] | None = None
+        self.kernel_metadata: dict | None = None
+        self.download_dir: Path | None = None
+
+    def ensure_dataset(self, slug: str, files_dir) -> str:
+        folder = Path(files_dir)
+        self.datasets.append((slug, folder))
+        self.bundle_config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
+        self.bundle_images = sorted(p.name for p in (folder / "images").iterdir())
+        return f"alice/{slug}"
+
+    def push_kernel(self, kernel_dir) -> str:
+        folder = Path(kernel_dir)
+        self.kernels.append(folder)
+        self.kernel_metadata = json.loads((folder / "kernel-metadata.json").read_text(encoding="utf-8"))
+        assert (folder / "driver.py").is_file()
+        return self.kernel_metadata["id"]
+
+    def get_kernel_status(self, kernel_ref: str) -> dict:
+        index = len(self.status_calls)
+        status = self.statuses[min(index, len(self.statuses) - 1)]
+        self.status_calls.append(status)
+        if self.on_status is not None:
+            self.on_status(index)
+        return {"status": status, "failure": self.failure if status == "ERROR" else None}
+
+    def download_kernel_output(self, kernel_ref: str, dest_dir):
+        target = Path(dest_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        self.download_dir = target
+        for relative, content in self.output_files.items():
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+        return sorted(str(p) for p in target.rglob("*") if p.is_file())
+
+
+def _seed_dataset(storage_path: Path) -> tuple[str, str]:
+    session = get_session()
+    try:
+        project_id = f"proj-{uuid.uuid4().hex[:8]}"
+        dataset_id = f"ds-{uuid.uuid4().hex[:8]}"
+        session.add(Project(id=project_id, name="Project"))
+        session.add(
+            Dataset(
+                id=dataset_id,
+                project_id=project_id,
+                name="Captures",
+                source_type="images",
+                storage_path=str(storage_path),
+            )
+        )
+        session.commit()
+        return project_id, dataset_id
+    finally:
+        session.close()
+
+
+def _enqueue(queue: JobQueue, tmp_path: Path, dataset_dir: Path, config: dict, method="nerfacto") -> dict:
+    project_id, dataset_id = _seed_dataset(dataset_dir)
+    run_id = f"run-{uuid.uuid4().hex[:8]}"
+    return queue.enqueue(
+        run_id=run_id,
+        project_id=project_id,
+        dataset_id=dataset_id,
+        method=method,
+        output_dir=str(tmp_path / run_id),
+        config={"dataset_path": str(dataset_dir), **config},
+    )
+
+
+def _capture_dir(tmp_path: Path) -> Path:
+    directory = tmp_path / "capture"
+    directory.mkdir()
+    (directory / "frame_0001.jpg").write_bytes(b"jpeg-1")
+    (directory / "frame_0002.png").write_bytes(b"png-2")
+    (directory / "manifest.json").write_text("{}", encoding="utf-8")
+    return directory
+
+
+def _set_status(run_id: str, status: str) -> None:
+    session = get_session()
+    try:
+        session.query(Run).filter(Run.id == run_id).update({"status": status})
+        session.commit()
+    finally:
+        session.close()
+
+
+def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
+    dataset_dir = _capture_dir(tmp_path)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(
+        queue,
+        tmp_path,
+        dataset_dir,
+        {"execution_target": "kaggle", "iterations": 100, "stride": 2, "max_side": 800, "smoke_stride": 4},
+    )
+    fake = FakeKaggleClient(
+        statuses=["RUNNING", "COMPLETE"],
+        output_files={
+            "result_manifest.json": json.dumps(_manifest()),
+            "splat.ply": PLY_BYTES,
+            "logs/train.log": "step 1\n",
+        },
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    assert stored["worker_id"] is None
+    assert stored["finished_at"] is not None
+
+    # The uploaded dataset is the capture images plus the driver config.
+    assert fake.bundle_images == ["frame_0001.jpg", "frame_0002.png"]
+    assert fake.bundle_config == {
+        "method": "nerfacto",
+        "iterations": 100,
+        "stride": 2,
+        "max_side": 800,
+        "smoke_stride": 4,
+    }
+    # Kernel metadata points at that dataset and requests GPU + internet.
+    dataset_slug = fake.datasets[0][0]
+    assert fake.kernel_metadata["dataset_sources"] == [f"alice/{dataset_slug}"]
+    assert fake.kernel_metadata["id"] == f"alice/{run_slug('threedee-remote', run['id'])}"
+    assert fake.kernel_metadata["enable_gpu"] is True
+    assert fake.kernel_metadata["enable_internet"] is True
+    # Polled RUNNING then COMPLETE.
+    assert fake.status_calls == ["RUNNING", "COMPLETE"]
+
+    output_dir = Path(stored["output_path"])
+    assert (output_dir / "splat.ply").read_bytes() == PLY_BYTES
+    assert (output_dir / "logs" / "train.log").read_text(encoding="utf-8") == "step 1\n"
+    manifest = json.loads(Path(stored["result_manifest_path"]).read_text(encoding="utf-8"))
+    assert manifest["status"] == "completed"
+
+    session = get_session()
+    try:
+        metrics = {row.name: row.value for row in session.query(Metric).filter(Metric.run_id == run["id"]).all()}
+        artifacts = {
+            row.relative_path: row.size_bytes
+            for row in session.query(Artifact).filter(Artifact.run_id == run["id"]).all()
+        }
+    finally:
+        session.close()
+    # Only measured metrics become rows; the null ssim stays in the manifest.
+    assert metrics == {"psnr": 19.32}
+    assert artifacts == {"splat.ply": len(PLY_BYTES)}
+
+    progress = json.loads(stored["progress_json"])
+    assert progress["metrics"]["psnr"]["value"] == 19.32
+
+
+def test_kaggle_error_is_recorded_honestly(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(statuses=["RUNNING", "ERROR"], failure="CUDA out of memory")
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "KAGGLE_KERNEL_ERROR"
+    assert "CUDA out of memory" in error["message"]
+    assert fake.status_calls == ["RUNNING", "ERROR"]
+
+
+def test_kaggle_cancelling_run_stops_polling(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(
+        statuses=["RUNNING"],
+        on_status=lambda index: _set_status(run["id"], "CANCELLING") if index == 0 else None,
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "CANCELLED"
+    # The first status response triggered the cancel; no second poll happened.
+    assert fake.status_calls == ["RUNNING"]
+    assert json.loads(stored["error_json"])["code"] == "CANCELLED"
+
+
+def test_kaggle_unconfigured_fails_fast(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.delenv("KAGGLE_USERNAME", raising=False)
+    monkeypatch.delenv("KAGGLE_KEY", raising=False)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(statuses=["COMPLETE"])
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "KAGGLE_NOT_CONFIGURED"
+    assert "KAGGLE_USERNAME" in error["message"]
+    # Nothing was uploaded or polled.
+    assert fake.datasets == []
+    assert fake.status_calls == []
+
+
+def test_kaggle_execution_disabled_fails_fast(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "false")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(statuses=["COMPLETE"])
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    assert json.loads(stored["error_json"])["code"] == "KAGGLE_EXECUTION_DISABLED"
+    assert fake.datasets == []
+    assert fake.status_calls == []
+
+
+class FakeExecutor:
+    """Records the engine command and writes a completed manifest."""
+
+    def __init__(self) -> None:
+        self.commands: list[list[str]] = []
+
+    def run_engine(self, engine_cmd, log_path=None, cancel_check=None) -> dict:
+        self.commands.append(engine_cmd)
+        job_spec = json.loads(Path(engine_cmd[-1]).read_text(encoding="utf-8"))
+        output_dir = Path(job_spec["output_dir"])
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / "result_manifest.json").write_text(
+            json.dumps({"status": "completed", "metrics": {}, "training_summary": {}, "artifacts": []}),
+            encoding="utf-8",
+        )
+        return {"returncode": 0, "stdout": "ok", "stderr": "", "cancelled": False}
+
+
+def test_local_run_still_uses_engine_cli(db_url, tmp_path):
+    queue = JobQueue("worker-local")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {})
+    executor = FakeExecutor()
+    kaggle_fake = FakeKaggleClient()
+    worker = Worker(queue, executor, poll_interval=0.01, kaggle_client=kaggle_fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED"
+    assert len(executor.commands) == 1
+    assert executor.commands[0][-2:] == ["--job", stored["job_spec_path"]]
+    assert kaggle_fake.datasets == []
+
+
+def test_run_slug_is_kaggle_safe_and_unique():
+    first = run_slug("threedee-remote", "run-" + "a" * 100)
+    second = run_slug("threedee-remote", "run-" + "a" * 99 + "b")
+    assert first != second
+    assert len(first) <= 50 and len(second) <= 50
+    assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", first)

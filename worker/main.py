@@ -7,11 +7,12 @@ import json
 import os
 import signal
 import sys
+import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -20,6 +21,17 @@ if str(ROOT) not in sys.path:
 
 from backend.app.db.session import init_db
 from worker.executor import JobExecutor
+from worker.kaggle_runner import (
+    KaggleRunError,
+    build_bundle,
+    build_kernel_dir,
+    copy_output_bundle,
+    dataset_slug,
+    kaggle_config,
+    persist_run_records,
+    poll_seconds,
+    write_failure_manifest,
+)
 from worker.queue import JobQueue
 
 POLL_INTERVAL = 2.0
@@ -46,6 +58,16 @@ def _atomic_write_json(path: str | Path, data: Any) -> None:
 
 def _manifest_path(output_dir: str) -> str:
     return str(Path(output_dir) / "result_manifest.json")
+
+
+def _append_log(path: str | None, message: str) -> None:
+    """Append one line to the run log, creating parent directories as needed."""
+    if not path:
+        return
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a", encoding="utf-8") as handle:
+        handle.write(message + "\n")
 
 
 def _storage_root() -> Path:
@@ -98,10 +120,18 @@ def _run_status(manifest: Any | None, returncode: int, cancelled: bool) -> str:
 
 
 class Worker:
-    def __init__(self, queue: JobQueue, executor: JobExecutor, poll_interval: float = POLL_INTERVAL):
+    def __init__(
+        self,
+        queue: JobQueue,
+        executor: JobExecutor,
+        poll_interval: float = POLL_INTERVAL,
+        kaggle_client: Any | None = None,
+    ):
         self.queue = queue
         self.executor = executor
         self.poll_interval = poll_interval
+        # Injected in tests; the real KaggleClient is created lazily on demand.
+        self.kaggle_client = kaggle_client
         self._stop = False
         self._current_run: dict[str, Any] | None = None
         self._last_heartbeat = 0.0
@@ -151,17 +181,30 @@ class Worker:
         return run
 
     def _dispatch(self, run: dict[str, Any]) -> dict[str, Any]:
+        """Route the run to its execution target (local engine CLI or Kaggle)."""
+        config = self._run_config(run)
+        target = str(config.get("execution_target") or "local").strip().lower()
+        if target == "kaggle":
+            return self._run_kaggle(run, config)
+        if target != "local":
+            raise ValueError(f"run {run['id']} has unknown execution_target {target!r}")
+        return self._dispatch_local(run, config)
+
+    @staticmethod
+    def _run_config(run: dict[str, Any]) -> dict[str, Any]:
+        if not run.get("config_json"):
+            return {}
+        try:
+            config = json.loads(run["config_json"])
+        except (ValueError, TypeError):
+            return {}
+        return config if isinstance(config, dict) else {}
+
+    def _dispatch_local(self, run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         """Write the job spec, launch the engine CLI, stream logs to the run log."""
         output_dir = run["output_path"]
         job_spec_path = run["job_spec_path"]
         log_path = run["log_path"]
-
-        config: dict[str, Any] = {}
-        if run.get("config_json"):
-            try:
-                config = json.loads(run["config_json"])
-            except (ValueError, TypeError):
-                config = {}
 
         dataset_path = config.get("dataset_path") or self.queue.dataset_path(run["dataset_id"])
         if not dataset_path:
@@ -195,6 +238,176 @@ class Worker:
             log_path=log_path,
             cancel_check=self._cancel_check,
         )
+
+    def _run_kaggle(self, run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+        """Execute the run on Kaggle: dataset -> kernel -> poll -> import output."""
+        from backend.app.services.kaggle_executor import (
+            KaggleClient,
+            kaggle_configured,
+            kaggle_kernel_slug_prefix,
+            kaggle_username,
+        )
+
+        output_dir = Path(run["output_path"])
+        manifest_path = Path(run.get("result_manifest_path") or _manifest_path(str(output_dir)))
+        log_path = run["log_path"]
+
+        def log(message: str) -> None:
+            _append_log(log_path, f"[kaggle] {message}")
+            print(f"[kaggle] run {run['id']}: {message}")
+
+        def fail(
+            code: str, message: str, details: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
+            write_failure_manifest(
+                manifest_path, run=run, code=code, message=message, details=details
+            )
+            log(f"{code}: {message}")
+            return {"returncode": 1, "stdout": message, "stderr": "", "cancelled": False}
+
+        import os
+
+        if os.environ.get("KAGGLE_EXECUTION_ENABLED", "").strip().lower() not in {"1", "true", "yes", "on"}:
+            return fail(
+                "KAGGLE_EXECUTION_DISABLED",
+                "Kaggle execution is disabled; set KAGGLE_EXECUTION_ENABLED=true to dispatch runs remotely",
+            )
+        configured, missing = kaggle_configured()
+        if not configured:
+            return fail(
+                "KAGGLE_NOT_CONFIGURED",
+                f"Kaggle credentials are not configured (missing {', '.join(missing)})",
+            )
+
+        dataset_path = config.get("dataset_path") or self.queue.dataset_path(run["dataset_id"])
+        if not dataset_path:
+            return fail(
+                "KAGGLE_DATASET_MISSING",
+                f"dataset {run['dataset_id']} has no storage_path and config has no dataset_path",
+            )
+
+        try:
+            driver_config = kaggle_config(run, config)
+        except KaggleRunError as exc:
+            return fail(exc.code, str(exc))
+
+        client = self.kaggle_client or KaggleClient()
+        interval = poll_seconds()
+
+        with tempfile.TemporaryDirectory(prefix="threedee-kaggle-") as tmp:
+            tmp_path = Path(tmp)
+            bundle_dir = tmp_path / "dataset"
+            kernel_dir = tmp_path / "kernel"
+            download_dir = tmp_path / "output"
+            try:
+                image_count = build_bundle(dataset_path, driver_config, bundle_dir)
+                log(f"bundle: {image_count} image(s) + config.json from {dataset_path}")
+                dataset_ref = client.ensure_dataset(dataset_slug(run["id"]), bundle_dir)
+                log(f"dataset uploaded: {dataset_ref}")
+                kernel_ref = build_kernel_dir(
+                    kernel_dir,
+                    username=kaggle_username(),
+                    kernel_prefix=kaggle_kernel_slug_prefix(),
+                    run_id=run["id"],
+                    dataset_ref=dataset_ref,
+                )
+                kernel_ref = client.push_kernel(kernel_dir) or kernel_ref
+                log(f"kernel pushed: {kernel_ref}")
+            except KaggleRunError as exc:
+                return fail(exc.code, str(exc))
+
+            status = self._poll_kaggle(run, client, kernel_ref, interval, log)
+            if status.get("status") == "CANCELLED":
+                log("cancelled while polling; the remote kernel may still be running")
+                return {"returncode": 1, "stdout": "", "stderr": "", "cancelled": True}
+
+            try:
+                files = client.download_kernel_output(kernel_ref, download_dir)
+                log(f"downloaded {len(files)} output file(s)")
+            except Exception as exc:
+                if status.get("status") == "ERROR":
+                    return fail(
+                        "KAGGLE_KERNEL_ERROR",
+                        status.get("failure") or "Kaggle kernel failed",
+                        {"kernel": kernel_ref},
+                    )
+                return fail(
+                    "KAGGLE_DOWNLOAD_FAILED",
+                    f"could not download kernel output: {exc}",
+                    {"kernel": kernel_ref},
+                )
+
+            manifest_file = download_dir / "result_manifest.json"
+            if not manifest_file.is_file():
+                if status.get("status") == "ERROR":
+                    return fail(
+                        "KAGGLE_KERNEL_ERROR",
+                        status.get("failure") or "Kaggle kernel failed",
+                        {"kernel": kernel_ref},
+                    )
+                return fail(
+                    "KAGGLE_NO_OUTPUT",
+                    "Kaggle kernel finished without result_manifest.json",
+                    {"kernel": kernel_ref},
+                )
+            try:
+                manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            except ValueError:
+                return fail("KAGGLE_INVALID_OUTPUT", "result_manifest.json is not valid JSON")
+            if not isinstance(manifest, dict):
+                return fail("KAGGLE_INVALID_OUTPUT", "result_manifest.json is not a JSON object")
+
+            manifest_status = str(manifest.get("status") or "").lower()
+            if status.get("status") == "ERROR" and manifest_status != "failed":
+                return fail(
+                    "KAGGLE_KERNEL_ERROR",
+                    status.get("failure") or "Kaggle kernel failed",
+                    {"kernel": kernel_ref},
+                )
+
+            copy_output_bundle(download_dir, output_dir, manifest_path)
+            warnings = persist_run_records(run["id"], manifest, output_dir)
+            for warning in warnings:
+                log(f"import warning: {warning}")
+            log(f"output imported: manifest status={manifest_status or 'missing'}")
+            return {
+                "returncode": 0 if manifest_status == "completed" else 1,
+                "stdout": f"kaggle manifest status={manifest_status or 'missing'}",
+                "stderr": "",
+                "cancelled": False,
+            }
+
+    def _poll_kaggle(
+        self,
+        run: dict[str, Any],
+        client: Any,
+        kernel_ref: str,
+        interval: float,
+        log: Callable[[str], None],
+    ) -> dict[str, Any]:
+        """Poll the kernel until it finishes, is cancelled, or the lease is lost."""
+        started = time.monotonic()
+        while True:
+            if self._stop:
+                return {"status": "CANCELLED"}
+            stored = self.queue.get_run(run["id"])
+            if stored is None or stored.get("status") == "CANCELLING":
+                return {"status": "CANCELLED"}
+            status = client.get_kernel_status(kernel_ref)
+            name = str(status.get("status") or "")
+            progress = {
+                "stage": "kaggle",
+                "kernel": kernel_ref,
+                "kernel_status": name,
+                "elapsed_seconds": round(time.monotonic() - started, 1),
+            }
+            if not self.queue.heartbeat(run["id"], progress):
+                # Another worker recovered the lease; stop without clobbering it.
+                return {"status": "CANCELLED"}
+            if name in ("COMPLETE", "ERROR", "CANCELLED"):
+                return status
+            log(f"kernel {name or 'unknown'}; polling again in {interval:g}s")
+            time.sleep(interval)
 
     def _complete(self, run: dict[str, Any], exec_result: dict[str, Any]) -> None:
         job_id = run["id"]
