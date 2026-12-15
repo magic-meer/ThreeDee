@@ -1,0 +1,14 @@
+{
+  "id": "<kaggle-username>/<kernel-slug>",
+  "title": "<kernel title>",
+  "code_file": "driver.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true,
+  "dataset_sources": ["<kaggle-username>/<dataset-slug>"],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

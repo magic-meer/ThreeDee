@@ -24,6 +24,10 @@ Post-submission roadmap progress. One entry per completed task. Status values: `
 | B2 | Real upload and storage | done | Builder: 27/27 checks (traversal, magic bytes, limits, rollback). Review: 2 high, 3 medium. Fixes: Pillow decode validation mandatory, atomic O_EXCL name reservation, image_count recount under write lock, MAX_BATCH_MB + disk pre-check, 16 permanent tests pass, concurrent same-name probe preserves both files (counterfactual verified). |
 | B3 | Worker SQLite job-claiming loop | done | Builder: atomic UPDATE..RETURNING claim, heartbeat progress, stale recovery, process-group cancellation; 9 worker tests + 5 concurrency checks passed. Review: 1 critical, 4 high, 9 medium. Fixes: single DATABASE_URL source of truth (backend+worker resolve the same file), cancel_check guarded (0.05s vs 120s hang), busy_timeout + retry (survives DB lock), lease ownership guards, CANCELLING finalized, manifest guards, PENDING_GPU_VALIDATION kept distinct. 24 worker + 16 backend tests pass. |
 
+| Kaggle executor (client) | Backend can drive Kaggle as a remote execution target | done (code-side) | Env-only config (`KAGGLE_USERNAME`/`KAGGLE_KEY`/`KAGGLE_EXECUTION_ENABLED`/`KAGGLE_KERNEL_SLUG_PREFIX`), lazy `KaggleApi` wrapper (dataset upload, kernel push with GPU+internet, status mapping, output download), `GET /system/kaggle` never exposes the token. 17 tests; backend suite 108 passed. No real push yet (needs credentials). |
+
+| Kaggle remote driver | Static kernel that reconstructs from a Kaggle dataset | done (code-side) | `kaggle/remote/driver.py`: discovers the input dataset, validates config.json (method/iterations/stride/max_side/smoke_stride), clones/pulls the repo, provisions `.venv-gpu`, prepares images, COLMAP via `_prepare_dataset`, writes sparse_pc.ply, runs `run_experiment` on GPU 0, publishes manifest/PLY/metrics/summary with honest nulls on failure. 33/33 local checks; unverified on a real Kaggle push. |
+
 ## Verification snapshots
 - Engine suite (from `engine/`): `82 passed, 1 skipped` (the README's old "90" count is stale).
 - Backend suite: `68 passed` (after B5 fixes).

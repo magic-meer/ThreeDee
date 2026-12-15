@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Static Kaggle driver: reconstruct a captured scene inside a pushed kernel.
+
+Input (mounted read-only): /kaggle/input/<dataset-slug>/
+    images/*.{jpg,png}
+    config.json  {"method": "splatfacto"|"nerfacto", "iterations": int,
+                  "stride": int, "max_side": int, "smoke_stride": int}
+Output: /kaggle/working/output/ (result_manifest.json, summary.json,
+eval_metrics.json, splat.ply for splatfacto, logs/).
+
+Progress lines start with "[remote]". Failures exit non-zero and are recorded
+with their exact error in summary.json; metrics are null when unmeasured.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.metadata
+import importlib.util
+import inspect
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+REPO_URL = "https://github.com/magic-meer/ThreeDee.git"
+KAGGLE_INPUT = Path("/kaggle/input")
+KAGGLE_WORKING = Path("/kaggle/working")
+REEXEC_ENV = "THREEDEE_REMOTE_REEXEC"
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+CONFIG_METHODS = {"nerfacto", "splatfacto"}
+CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
+
+
+class RemoteError(RuntimeError):
+    """Driver failure with a message safe to record in summary.json."""
+
+
+def log(message: str) -> None:
+    print(f"[remote] {message}", flush=True)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    serialized = json.dumps(payload, indent=2, allow_nan=False)
+    if not serialized.endswith("\n"):
+        serialized += "\n"
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+# ---------------------------------------------------------------------------
+# Input discovery / config
+# ---------------------------------------------------------------------------
+def discover_dataset_dir(input_dir: Path) -> Path:
+    """The single mounted dataset under input_dir that contains config.json."""
+    root = Path(input_dir)
+    if not root.is_dir():
+        raise RemoteError(f"Kaggle input directory not found: {root}")
+    matches = sorted(child for child in root.iterdir() if child.is_dir() and (child / "config.json").is_file())
+    if len(matches) != 1:
+        names = ", ".join(child.name for child in matches) or "none"
+        raise RemoteError(
+            f"expected exactly one dataset under {root} containing config.json, "
+            f"found {len(matches)} ({names}); mount only the capture dataset"
+        )
+    return matches[0]
+
+
+def load_config(dataset_dir: Path) -> dict[str, Any]:
+    """Read and validate config.json; unknown extra keys are ignored."""
+    path = Path(dataset_dir) / "config.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise RemoteError(f"cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise RemoteError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise RemoteError(f"{path} must contain a JSON object")
+    missing = [name for name in ("method", *CONFIG_INT_FIELDS) if name not in payload]
+    if missing:
+        raise RemoteError(f"{path} is missing required field(s): {', '.join(missing)}")
+    if payload["method"] not in CONFIG_METHODS:
+        raise RemoteError(
+            f"{path}: method must be one of {sorted(CONFIG_METHODS)}, got {payload['method']!r}"
+        )
+    for name in CONFIG_INT_FIELDS:
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise RemoteError(f"{path}: {name} must be a positive integer, got {value!r}")
+    return payload
+
+
+def dataset_images(dataset_dir: Path) -> list[Path]:
+    images_dir = Path(dataset_dir) / "images"
+    if not images_dir.is_dir():
+        raise RemoteError(f"images directory not found: {images_dir}")
+    images = sorted(p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+    if not images:
+        raise RemoteError(f"no .jpg/.jpeg/.png images found in {images_dir}")
+    return images
+
+
+# ---------------------------------------------------------------------------
+# Repository / GPU environment
+# ---------------------------------------------------------------------------
+def ensure_repo(repo_url: str, repo_dir: Path) -> None:
+    if (repo_dir / ".git").is_dir():
+        log(f"pulling repository in {repo_dir}")
+        command = ["git", "-C", str(repo_dir), "pull", "--ff-only"]
+    else:
+        log(f"cloning {repo_url} -> {repo_dir}")
+        repo_dir.parent.mkdir(parents=True, exist_ok=True)
+        command = ["git", "clone", "--depth", "1", repo_url, str(repo_dir)]
+    result = subprocess.run(command, shell=False, check=False)
+    if result.returncode != 0:
+        raise RemoteError(f"git command failed with exit code {result.returncode}: {' '.join(command)}")
+
+
+def in_gpu_venv(venv_python: Path) -> bool:
+    try:
+        return Path(sys.executable).resolve() == Path(venv_python).resolve()
+    except OSError:
+        return False
+
+
+def prepare_images(source_images: list[Path], dest_images: Path, stride: int, max_side: int) -> None:
+    """Downscale every stride-th image like the phase1_5 notebook, cached via .ready."""
+    marker = dest_images.parent / ".ready"
+    expected = f"stride={stride} max_side={max_side}"
+    if marker.is_file() and dest_images.is_dir() and marker.read_text(encoding="utf-8").strip() == expected:
+        log(f"images cached: {len(list(dest_images.glob('*.jpg')))} in {dest_images}")
+        return
+    if dest_images.exists():
+        shutil.rmtree(dest_images)
+    dest_images.mkdir(parents=True, exist_ok=True)
+
+    from PIL import Image
+
+    selected = source_images[::stride]
+    duplicates = sorted(stem for stem, count in Counter(path.stem for path in selected).items() if count > 1)
+    if duplicates:
+        raise RemoteError(f"image names collide after .jpg conversion: {', '.join(duplicates)}")
+    for index, path in enumerate(selected, 1):
+        destination = dest_images / f"{path.stem}.jpg"
+        with Image.open(path) as image:
+            image = image.convert("RGB")
+            scale = min(1.0, max_side / max(image.size))
+            if scale < 1.0:
+                image = image.resize(
+                    (max(1, round(image.width * scale)), max(1, round(image.height * scale))),
+                    Image.LANCZOS,
+                )
+            image.save(destination, quality=92)
+        if index % 25 == 0:
+            log(f"prepared {index}/{len(selected)} images")
+    marker.write_text(expected + "\n", encoding="utf-8")
+    log(
+        f"images prepared: {len(selected)}/{len(source_images)} "
+        f"(stride={stride}, max_side={max_side}) -> {dest_images}"
+    )
+
+
+def load_runner(repo_dir: Path):
+    runner_path = repo_dir / "kaggle" / "run_gpu_experiments.py"
+    if not runner_path.is_file():
+        raise RemoteError(f"runner not found: {runner_path}")
+    spec = importlib.util.spec_from_file_location("run_gpu_experiments", runner_path)
+    if spec is None or spec.loader is None:
+        raise RemoteError(f"cannot import runner from {runner_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _distribution_version(name: str) -> str | None:
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def collect_environment(runner) -> tuple[dict[str, Any], list[dict[str, Any]], list[str]]:
+    """Honest software/GPU snapshot plus the list of blocking preflight errors."""
+    versions: dict[str, Any] = {"python": sys.version}
+    errors: list[str] = []
+
+    torch_version = cuda_runtime = None
+    try:
+        import torch
+
+        torch_version = getattr(torch, "__version__", None)
+        cuda_runtime = getattr(getattr(torch, "version", None), "cuda", None)
+        if not torch.cuda.is_available():
+            errors.append("torch.cuda.is_available() is False")
+    except ImportError as exc:
+        errors.append(f"torch: not importable: {exc}")
+    versions["torch"] = torch_version
+    versions["cuda_runtime"] = cuda_runtime
+
+    for name in ("nerfstudio", "gsplat"):
+        try:
+            module = importlib.import_module(name)
+            versions[name] = getattr(module, "__version__", None) or _distribution_version(name)
+        except Exception as exc:
+            versions[name] = None
+            errors.append(f"{name}: not importable: {exc}")
+
+    for tool, args in (
+        ("colmap", ["-h"]),
+        ("ffmpeg", ["-version"]),
+        ("ns-train", ["--version"]),
+        ("ns-eval", ["--version"]),
+        ("ns-export", ["--version"]),
+    ):
+        path = shutil.which(tool)
+        versions[tool] = runner._tool_version(path, args) if path else None
+        if not path:
+            errors.append(f"{tool}: not found on PATH")
+
+    versions["nvcc"] = runner._nvcc_version(shutil.which("nvcc"))
+    gpus = runner._parse_physical_gpus()
+    versions["nvidia_smi"] = "present" if shutil.which("nvidia-smi") else "absent"
+    versions["driver"] = gpus[0]["driver_version"] if gpus else None
+    if not gpus:
+        errors.append("nvidia-smi reported no physical GPUs")
+
+    versions["tinycudann"] = _distribution_version("tinycudann") or _distribution_version("tiny-cuda-nn")
+    return versions, gpus, errors
+
+
+# ---------------------------------------------------------------------------
+# Dataset preparation / point cloud
+# ---------------------------------------------------------------------------
+def _colmap_model_dir(sparse_dir: Path) -> Path | None:
+    sparse = Path(sparse_dir)
+    if not sparse.is_dir():
+        return None
+    candidates = [sparse / "0", sparse, *sorted(p for p in sparse.iterdir() if p.is_dir())]
+    for candidate in candidates:
+        if (candidate / "cameras.bin").is_file() and (candidate / "images.bin").is_file():
+            return candidate
+    return None
+
+
+def ensure_point_cloud(data_dir: Path) -> None:
+    """Write sparse_pc.ply + ply_file_path exactly like the notebook's A1b cell."""
+    transforms_path = Path(data_dir) / "transforms.json"
+    if not transforms_path.is_file():
+        raise RemoteError(f"transforms.json not found: {transforms_path}")
+    payload = json.loads(transforms_path.read_text(encoding="utf-8"))
+    ply_name = payload.get("ply_file_path")
+    if isinstance(ply_name, str) and ply_name:
+        existing = Path(data_dir) / ply_name
+        if existing.is_file() and existing.stat().st_size > 0:
+            log(f"point cloud already present: {existing}")
+            return
+
+    applied_transform = payload.get("applied_transform")
+    if applied_transform is None:
+        applied_transform = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]
+        log("applied_transform absent; using identity")
+
+    recon_dir = _colmap_model_dir(Path(data_dir) / "colmap" / "sparse")
+    if recon_dir is None:
+        raise RemoteError(f"COLMAP sparse model not found under {Path(data_dir) / 'colmap' / 'sparse'}")
+
+    import torch
+    from nerfstudio.process_data.colmap_utils import create_ply_from_colmap
+
+    signature = inspect.signature(create_ply_from_colmap)
+    missing = {"filename", "recon_dir", "output_dir", "applied_transform"} - set(signature.parameters)
+    if missing:
+        raise RemoteError(f"create_ply_from_colmap signature changed (missing {sorted(missing)}): {signature}")
+    create_ply_from_colmap(
+        filename="sparse_pc.ply",
+        recon_dir=recon_dir,
+        output_dir=Path(data_dir),
+        applied_transform=torch.tensor(applied_transform, dtype=torch.float32),
+    )
+
+    ply_path = Path(data_dir) / "sparse_pc.ply"
+    if not ply_path.is_file() or ply_path.stat().st_size == 0:
+        raise RemoteError(f"create_ply_from_colmap produced no non-empty {ply_path}")
+    payload["ply_file_path"] = "sparse_pc.ply"
+    write_json_atomic(transforms_path, payload)
+    log(f"point cloud: {ply_path} ({ply_path.stat().st_size} bytes), ply_file_path=sparse_pc.ply")
+
+
+# ---------------------------------------------------------------------------
+# Output bundle
+# ---------------------------------------------------------------------------
+def _peak_bytes(peaks: Any) -> int | None:
+    if not isinstance(peaks, dict):
+        return None
+    values = [value for value in peaks.values() if isinstance(value, int)]
+    return max(values) if values else None
+
+
+def publish_outputs(
+    *,
+    output_dir: Path,
+    run_dir: Path,
+    entry: dict[str, Any],
+    config: dict[str, Any],
+    colmap_summary: dict[str, Any],
+    versions: dict[str, Any],
+    hardware_info: dict[str, Any],
+    setup_returncode: int | None,
+    preflight_errors: list[str],
+    started_at: str,
+    duration_seconds: float,
+) -> None:
+    """Copy the run's artifacts into output_dir and rewrite the manifest to match."""
+    output_dir = Path(output_dir)
+    run_dir = Path(run_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    artifacts: list[dict[str, Any]] = []
+
+    def add(source: Path, relative: str, kind: str) -> None:
+        destination = output_dir / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+        artifacts.append(
+            {"kind": kind, "relative_path": relative, "size_bytes": destination.stat().st_size}
+        )
+
+    warnings = list(entry.get("warnings") or [])
+    logs_dir = run_dir / "logs"
+    if logs_dir.is_dir():
+        for source in sorted(path for path in logs_dir.rglob("*") if path.is_file()):
+            add(source, f"logs/{source.name}", "log")
+
+    eval_source = run_dir / "eval" / "eval_metrics.json"
+    if eval_source.is_file():
+        add(eval_source, "eval_metrics.json", "report")
+    else:
+        eval_error = next((w for w in warnings if "eval" in w.lower()), None)
+        if eval_error is None and entry.get("failure"):
+            eval_error = entry["failure"]["message"]
+        write_json_atomic(
+            output_dir / "eval_metrics.json",
+            {
+                "psnr": None,
+                "ssim": None,
+                "lpips": None,
+                "error": eval_error or "ns-eval produced no eval_metrics.json",
+            },
+        )
+        artifacts.append(
+            {
+                "kind": "report",
+                "relative_path": "eval_metrics.json",
+                "size_bytes": (output_dir / "eval_metrics.json").stat().st_size,
+            }
+        )
+
+    ply_path: Path | None = None
+    if config["method"] == "splatfacto":
+        plys = sorted(
+            (path for path in run_dir.rglob("*.ply") if path.is_file()),
+            key=lambda path: path.stat().st_mtime,
+        )
+        if plys:
+            ply_path = plys[-1]
+        else:
+            warnings.append("splatfacto produced no .ply export")
+    if ply_path is not None:
+        add(ply_path, "splat.ply", "gaussian_ply")
+
+    run_manifest: dict[str, Any] = {}
+    run_manifest_path = run_dir / "result_manifest.json"
+    if run_manifest_path.is_file():
+        try:
+            loaded = json.loads(run_manifest_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                run_manifest = loaded
+        except (OSError, json.JSONDecodeError) as exc:
+            warnings.append(f"could not read {run_manifest_path}: {exc}")
+    training = run_manifest.get("training_summary")
+    training = training if isinstance(training, dict) else {}
+    evaluation = run_manifest.get("evaluation_report")
+    evaluation = evaluation if isinstance(evaluation, dict) else {}
+
+    metrics = entry.get("metrics") or {"psnr": None, "ssim": None, "lpips": None}
+    summary = {
+        "status": entry.get("status"),
+        "method": config["method"],
+        "iterations": config["iterations"],
+        "config": config,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "durations_seconds": {
+            "driver": round(duration_seconds, 3),
+            "training": training.get("duration_seconds"),
+            "evaluation": evaluation.get("duration_seconds"),
+        },
+        "peak_gpu_memory_bytes": entry.get("peak_gpu_memory_bytes"),
+        "metrics": metrics,
+        "failure": entry.get("failure"),
+        "warnings": warnings,
+        "colmap": colmap_summary,
+        "environment": {
+            "software_versions": versions,
+            "hardware_info": hardware_info,
+            "setup_returncode": setup_returncode,
+            "preflight_errors": preflight_errors,
+        },
+    }
+    write_json_atomic(output_dir / "summary.json", summary)
+    artifacts.append(
+        {
+            "kind": "report",
+            "relative_path": "summary.json",
+            "size_bytes": (output_dir / "summary.json").stat().st_size,
+        }
+    )
+
+    if run_manifest:
+        manifest = run_manifest
+    else:
+        manifest = {
+            "schema_version": "1.0",
+            "job_id": entry.get("run_id") or "remote-run",
+            "method": config["method"],
+            "status": entry.get("status"),
+            "is_mock": False,
+            "started_at": started_at,
+            "finished_at": now_iso(),
+            "input_manifest": None,
+            "software_versions": versions,
+            "hardware_info": hardware_info,
+            "training_summary": {
+                "method": config["method"],
+                "duration_seconds": entry.get("duration_seconds"),
+                "peak_gpu_memory_bytes": _peak_bytes(entry.get("peak_gpu_memory_bytes")),
+            },
+            "evaluation_report": None,
+            "metrics": {
+                name: {
+                    "name": name,
+                    "value": value,
+                    "unit": "dB" if name == "psnr" else "score",
+                    "split": "eval",
+                    "measured": value is not None,
+                }
+                for name, value in {"psnr": None, "ssim": None, "lpips": None, **metrics}.items()
+            },
+            "artifacts": [],
+            "warnings": warnings,
+            "failure": entry.get("failure"),
+        }
+    manifest["status"] = entry.get("status")
+    manifest["method"] = config["method"]
+    manifest["artifacts"] = artifacts
+    manifest["warnings"] = warnings
+    write_json_atomic(output_dir / "result_manifest.json", manifest)
+    log(f"outputs written to {output_dir} ({len(artifacts)} artifacts)")
+
+
+def write_failure_outputs(
+    output_dir: Path,
+    *,
+    message: str,
+    config: dict[str, Any] | None = None,
+    context: dict[str, Any] | None = None,
+    started_at: str | None = None,
+    duration_seconds: float | None = None,
+) -> None:
+    """Honest failure bundle: null metrics, the exact error, no invented values."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    method = config.get("method") if isinstance(config, dict) else None
+    metrics = {"psnr": None, "ssim": None, "lpips": None}
+    failure = {"code": "REMOTE_DRIVER_FAILED", "message": message, "details": context or {}}
+    summary = {
+        "status": "failed",
+        "method": method,
+        "iterations": config.get("iterations") if isinstance(config, dict) else None,
+        "config": config,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "durations_seconds": {"driver": duration_seconds, "training": None, "evaluation": None},
+        "peak_gpu_memory_bytes": None,
+        "metrics": metrics,
+        "failure": failure,
+        "warnings": [],
+    }
+    write_json_atomic(output_dir / "summary.json", summary)
+    manifest = {
+        "schema_version": "1.0",
+        "job_id": f"remote-failed-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}",
+        "method": method or "unknown",
+        "status": "failed",
+        "is_mock": False,
+        "started_at": started_at,
+        "finished_at": now_iso(),
+        "input_manifest": None,
+        "software_versions": {},
+        "hardware_info": None,
+        "training_summary": None,
+        "evaluation_report": None,
+        "metrics": {
+            name: {
+                "name": name,
+                "value": None,
+                "unit": "dB" if name == "psnr" else "score",
+                "split": "eval",
+                "measured": False,
+            }
+            for name in metrics
+        },
+        "artifacts": [
+            {
+                "kind": "report",
+                "relative_path": "summary.json",
+                "size_bytes": (output_dir / "summary.json").stat().st_size,
+            }
+        ],
+        "warnings": [],
+        "failure": failure,
+    }
+    write_json_atomic(output_dir / "result_manifest.json", manifest)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Kaggle remote driver for ThreeDee scene reconstruction.")
+    parser.add_argument("--input-dir", default=str(KAGGLE_INPUT), help="Mounted datasets root (default /kaggle/input).")
+    parser.add_argument("--output-dir", default=str(KAGGLE_WORKING / "output"), help="Output bundle directory.")
+    parser.add_argument("--work-dir", default=str(KAGGLE_WORKING), help="Writable working directory.")
+    parser.add_argument("--repo-url", default=REPO_URL, help="ThreeDee repository URL.")
+    parser.add_argument("--device", type=int, default=0, help="Physical GPU index (default 0).")
+    parser.add_argument("--timeout", type=int, default=14400, help="Per-stage timeout seconds (default 4h).")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    input_dir = Path(args.input_dir)
+    output_dir = Path(args.output_dir)
+    work_dir = Path(args.work_dir)
+    started_at = now_iso()
+    started = time.monotonic()
+    config: dict[str, Any] | None = None
+    context: dict[str, Any] = {}
+    setup_returncode: int | None = None
+    preflight_errors: list[str] = []
+
+    try:
+        dataset_dir = discover_dataset_dir(input_dir)
+        log(f"dataset: {dataset_dir}")
+        config = load_config(dataset_dir)
+        log(
+            f"config: method={config['method']} iterations={config['iterations']} "
+            f"stride={config['stride']} max_side={config['max_side']} smoke_stride={config['smoke_stride']}"
+        )
+        source_images = dataset_images(dataset_dir)
+        log(f"source images: {len(source_images)}")
+
+        repo_dir = work_dir / "ThreeDee"
+        venv_python = repo_dir / ".venv-gpu" / "bin" / "python"
+        if not os.environ.get(REEXEC_ENV):
+            ensure_repo(args.repo_url, repo_dir)
+            if not venv_python.is_file():
+                log("GPU venv missing; running kaggle/setup_gpu_env.py (tiny-cuda-nn failure is expected)")
+                setup_result = subprocess.run(
+                    [sys.executable, str(repo_dir / "kaggle" / "setup_gpu_env.py")],
+                    shell=False,
+                    check=False,
+                    cwd=str(repo_dir),
+                )
+                setup_returncode = setup_result.returncode
+                context["setup_returncode"] = setup_returncode
+                if not venv_python.is_file():
+                    raise RemoteError(
+                        f"setup_gpu_env.py exited {setup_returncode} and did not create {venv_python}"
+                    )
+                if setup_returncode != 0:
+                    log(
+                        f"setup exited {setup_returncode}; tiny-cuda-nn is expected to fail, "
+                        "other failures surface in the GPU preflight"
+                    )
+
+        data_dir = work_dir / "data" / "scene"
+        prepare_images(source_images, data_dir / "images", config["stride"], config["max_side"])
+
+        if not in_gpu_venv(venv_python):
+            log(f"re-executing under {venv_python}")
+            os.execve(
+                str(venv_python),
+                [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]],
+                {**os.environ, REEXEC_ENV: "1"},
+            )
+            raise AssertionError("unreachable after os.execve")
+
+        runner = load_runner(repo_dir)
+        versions, gpus, preflight_errors = collect_environment(runner)
+        context["preflight_errors"] = preflight_errors
+        if preflight_errors:
+            raise RemoteError("GPU preflight failed: " + "; ".join(preflight_errors))
+        hardware_info = runner.build_hardware_info(versions, gpus)
+        tinycudann_available = bool(versions.get("tinycudann"))
+        log(f"GPU preflight passed: {[gpu['name'] for gpu in gpus]} tinycudann={tinycudann_available}")
+
+        runner.SMOKE_STRIDE = config["smoke_stride"]
+        prep_args = argparse.Namespace(
+            data_dir=str(data_dir),
+            skip_download=True,
+            data_url=None,
+            skip_colmap=False,
+        )
+        log("preparing dataset (COLMAP SfM + transforms.json)")
+        _, full_dataset_dir, _, colmap_summary, total_images, registered_images = runner._prepare_dataset(
+            prep_args
+        )
+        context["colmap"] = colmap_summary
+        log(f"COLMAP registered {registered_images}/{total_images} images")
+        ensure_point_cloud(full_dataset_dir)
+
+        runs_dir = work_dir / "runs"
+        runs_dir.mkdir(parents=True, exist_ok=True)
+        ledger_path = runs_dir / "ledger.json"
+        ledger: dict[str, Any] = {}
+        if ledger_path.is_file():
+            try:
+                ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                ledger = {}
+
+        log(
+            f"running {config['method']} for {config['iterations']} iterations "
+            f"on physical GPU {args.device}"
+        )
+        entry = runner.run_experiment(
+            method=config["method"],
+            scene="captured_scene",
+            subset_tag="full",
+            dataset_dir=full_dataset_dir,
+            iterations=config["iterations"],
+            physical_gpu=args.device,
+            extra_args=[],
+            runs_dir=runs_dir,
+            ledger_path=ledger_path,
+            ledger=ledger,
+            software_versions=versions,
+            hardware_info=hardware_info,
+            tinycudann_available=tinycudann_available,
+            timeout=args.timeout,
+        )
+        run_dir = runs_dir / entry["run_id"]
+        publish_outputs(
+            output_dir=output_dir,
+            run_dir=run_dir,
+            entry=entry,
+            config=config,
+            colmap_summary=colmap_summary,
+            versions=versions,
+            hardware_info=hardware_info,
+            setup_returncode=setup_returncode,
+            preflight_errors=preflight_errors,
+            started_at=started_at,
+            duration_seconds=time.monotonic() - started,
+        )
+        log(f"done: status={entry['status']} (results in {output_dir})")
+        return 0 if entry["status"] == "completed" else 1
+    except Exception as exc:
+        message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+        log(f"FAILED {message}")
+        write_failure_outputs(
+            output_dir,
+            message=message,
+            config=config,
+            context=context,
+            started_at=started_at,
+            duration_seconds=round(time.monotonic() - started, 3),
+        )
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
