@@ -9,6 +9,7 @@ from backend.app.api.routes import (
     comparisons,
     datasets,
     health,
+    kaggle,
     projects,
     runs,
     system,
@@ -34,6 +35,7 @@ app.add_middleware(
 
 app.include_router(health.router, prefix="/api/v1")
 app.include_router(system.router, prefix="/api/v1")
+app.include_router(kaggle.router, prefix="/api/v1")
 app.include_router(projects.router, prefix="/api/v1")
 app.include_router(datasets.router, prefix="/api/v1")
 app.include_router(runs.router, prefix="/api/v1")

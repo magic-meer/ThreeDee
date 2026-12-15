@@ -13,6 +13,8 @@ dependencies = [
     "websockets>=12.0",
     "python-multipart>=0.0.9",
     "Pillow>=10.0",
+    "kaggle>=1.6",
+    "six>=1.17.0",
 ]
 
 [project.optional-dependencies]
