@@ -46,15 +46,34 @@ declare module "@mkkellogg/gaussian-splats-3d" {
   }
 
   export interface ViewerCamera {
-    position: { set(x: number, y: number, z: number): void };
+    position: {
+      x: number;
+      y: number;
+      z: number;
+      set(x: number, y: number, z: number): void;
+    };
+    /** Vertical field of view in degrees (the library fixes this at 50). */
+    fov: number;
+    /** Column-major 4x4 world matrix, as THREE.Matrix4.elements. */
+    matrixWorld: { elements: number[] };
     near: number;
     far: number;
     updateProjectionMatrix(): void;
   }
 
   export interface ViewerControls {
-    target: { set(x: number, y: number, z: number): void };
+    target: {
+      x: number;
+      y: number;
+      z: number;
+      set(x: number, y: number, z: number): void;
+    };
     update(): void;
+  }
+
+  export interface ViewerRenderer {
+    /** The WebGL canvas the viewer draws into. */
+    domElement: HTMLCanvasElement;
   }
 
   export class Viewer {
@@ -63,8 +82,11 @@ declare module "@mkkellogg/gaussian-splats-3d" {
     start(): void;
     stop(): void;
     dispose(): Promise<void>;
+    /** Draws one frame synchronously (no-op until the scene has loaded). */
+    render(): void;
     readonly camera: ViewerCamera;
     readonly controls: ViewerControls | null;
+    readonly renderer: ViewerRenderer;
     readonly rootElement: HTMLElement;
   }
 }
