@@ -29,6 +29,154 @@ const ACTIVE_STATUSES = new Set([
   "CANCELLING",
 ]);
 
+const RUN_STAGES = [
+  "Uploaded",
+  "Queued",
+  "Claimed",
+  "Training",
+  "Evaluating",
+  "Rendering",
+  "Downloading",
+  "Completed",
+] as const;
+
+export type StageState = "done" | "current" | "failed" | "cancelled" | "unknown";
+
+export interface StageRow {
+  name: string;
+  state: StageState;
+}
+
+/** The stage index the worker's progress payload actually names, if any. */
+function progressStageIndex(progress: Record<string, unknown>): number | null {
+  const stage = typeof progress.stage === "string" ? progress.stage.toLowerCase() : "";
+  if (!stage) return null;
+  if (stage.includes("upload")) return 0;
+  if (stage.includes("queue")) return 1;
+  if (stage.includes("claim")) return 2;
+  if (stage.includes("train")) return 3;
+  if (stage.includes("eval")) return 4;
+  if (stage.includes("render") || stage.includes("export")) return 5;
+  if (stage.includes("download")) return 6;
+  if (stage.includes("complet")) return 7;
+  if (stage === "kaggle") {
+    const kernel = typeof progress.kernel_status === "string" ? progress.kernel_status.toUpperCase() : "";
+    if (kernel === "RUNNING") return 3;
+    if (kernel === "QUEUED") return 1;
+    if (kernel === "COMPLETE") return 6;
+  }
+  return null;
+}
+
+function statusStageIndex(status: string): number | null {
+  switch (status) {
+    case "CREATED":
+    case "QUEUED":
+      return 1;
+    case "CLAIMED":
+    case "PREPROCESSING":
+      return 2;
+    case "TRAINING":
+    case "RUNNING":
+      return 3;
+    case "EVALUATING":
+      return 4;
+    case "EXPORTING":
+      return 5;
+    case "COMPLETED":
+      return 7;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Map the run's real API fields onto the stage ladder. A stage is only marked
+ * reached when the API reports it; later stages stay "unknown".
+ */
+export function deriveStages(run: Run): StageRow[] {
+  const status = run.status.toUpperCase();
+  const progress = run.progress ?? {};
+  const reached = Math.max(
+    progressStageIndex(progress) ?? -1,
+    statusStageIndex(status) ?? -1,
+  );
+
+  if (status === "COMPLETED") {
+    return RUN_STAGES.map((name) => ({ name, state: "done" as StageState }));
+  }
+
+  if (status === "FAILED" || status === "PENDING_GPU_VALIDATION") {
+    // Without a reported stage, a started run was at least claimed for training
+    // (the worker sets TRAINING on claim); an unstarted one was at most queued.
+    const at = reached >= 0 ? reached : run.started_at ? 3 : 1;
+    return RUN_STAGES.map((name, index) => ({
+      name,
+      state: index < at ? "done" : index === at ? "failed" : "unknown",
+    }));
+  }
+
+  if (status === "CANCELLED" || status === "CANCELLING") {
+    const at = reached >= 0 ? reached : run.started_at ? 3 : 1;
+    return RUN_STAGES.map((name, index) => ({
+      name,
+      state: index < at ? "done" : index === at ? "cancelled" : "unknown",
+    }));
+  }
+
+  const at = reached >= 0 ? reached : 0;
+  return RUN_STAGES.map((name, index) => ({
+    name,
+    state: index < at ? "done" : index === at ? "current" : "unknown",
+  }));
+}
+
+function stageIcon(state: StageState): string {
+  switch (state) {
+    case "done":
+      return "✓";
+    case "current":
+      return "●";
+    case "failed":
+      return "✕";
+    case "cancelled":
+      return "–";
+    case "unknown":
+      return "·";
+  }
+}
+
+function stageText(state: StageState): string {
+  switch (state) {
+    case "done":
+      return "text-green-700";
+    case "current":
+      return "font-semibold text-blue-700";
+    case "failed":
+      return "font-semibold text-red-700";
+    case "cancelled":
+      return "text-gray-600";
+    case "unknown":
+      return "text-gray-400";
+  }
+}
+
+function stageNote(state: StageState): string {
+  switch (state) {
+    case "done":
+      return "";
+    case "current":
+      return "current";
+    case "failed":
+      return "failed here";
+    case "cancelled":
+      return "cancelled here";
+    case "unknown":
+      return "not reported";
+  }
+}
+
+
 export interface MetricRow {
   name: string;
   value: number | null;
@@ -348,6 +496,7 @@ export default function RunDetail() {
   const active = ACTIVE_STATUSES.has(status);
   const canRetry = status === "FAILED" || status === "CANCELLED" || status === "PENDING_GPU_VALIDATION";
   const progress = summarizeProgress(run.progress ?? {});
+  const stages = deriveStages(run);
   const barPercent =
     progress.percent ??
     (progress.step !== null && progress.totalSteps
@@ -445,9 +594,26 @@ export default function RunDetail() {
 
       <section className="mt-6 rounded border border-gray-200 p-4">
         <h2 className="mb-3 text-lg font-bold">Progress</h2>
+        <ol className="space-y-1">
+          {stages.map((stage) => (
+            <li key={stage.name} className="flex items-center gap-3 text-sm">
+              <span className={`w-4 text-center font-mono ${stageText(stage.state)}`}>
+                {stageIcon(stage.state)}
+              </span>
+              <span className={stageText(stage.state)}>{stage.name}</span>
+              {stageNote(stage.state) && (
+                <span className="text-xs text-gray-500">{stageNote(stage.state)}</span>
+              )}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-2 text-xs text-gray-500">
+          Stages come only from the run status and progress the API reports; stages it does not
+          report stay marked as not reported.
+        </p>
         {progress.stage && (
-          <p className="text-sm">
-            Stage: <span className="font-mono">{progress.stage}</span>
+          <p className="mt-3 text-sm">
+            API stage: <span className="font-mono">{progress.stage}</span>
           </p>
         )}
         {progress.message && <p className="mt-1 text-sm text-gray-700">{progress.message}</p>}

@@ -174,6 +174,13 @@ export function getProject(projectId: string): Promise<Project> {
   return request<Project>(`/projects/${projectId}`);
 }
 
+export function createProject(input: {
+  name: string;
+  description?: string;
+}): Promise<Project> {
+  return request<Project>("/projects", jsonRequest("POST", input));
+}
+
 export function createDataset(
   projectId: string,
   input: { name?: string; source_type?: string },

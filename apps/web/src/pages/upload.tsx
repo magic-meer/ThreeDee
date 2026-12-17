@@ -6,48 +6,138 @@ import {
   createRun,
   errorMessage,
   getKaggleStatus,
+  listDatasets,
   uploadDatasetFiles,
 } from "../lib/api";
 import type { Dataset, KaggleStatus, Run, UploadResult } from "../lib/api";
 import { formatBytes } from "../lib/format";
+import {
+  DEFAULT_MAX_SIDE,
+  MAX_SIDE_CHOICES,
+  convertToJpeg,
+  isImageFile,
+  summarizeImages,
+} from "../lib/image-prep";
+import type { PreparedImage } from "../lib/image-prep";
 
-const ACCEPT_ATTR = "image/png,image/jpeg,image/webp";
-const ACCEPTED_EXTENSIONS = [".png", ".jpg", ".jpeg", ".webp"];
+const ACCEPT_ATTR = "image/*,.heic,.heif";
 // Client-side guards mirror the backend defaults; the API enforces the real limits.
 const MAX_FILES = 500;
 const MAX_FILE_BYTES = 2048 * 1024 * 1024;
 
 const METHODS = [
-  { value: "nerfacto", label: "Nerfacto" },
-  { value: "splatfacto", label: "Splatfacto" },
-  { value: "tiny_nerf", label: "Tiny NeRF" },
+  {
+    value: "splatfacto",
+    label: "Splatfacto",
+    hint: "Gaussian splats - recommended for speed.",
+  },
+  {
+    value: "nerfacto",
+    label: "Nerfacto",
+    hint: "Neural field - slower, denser reconstruction.",
+  },
 ] as const;
 
-interface PickedFile {
-  file: File;
-  key: string;
+const ITERATION_PRESETS = [
+  { value: 1000, hint: "" },
+  { value: 3000, hint: "recommended quick" },
+  { value: 20000, hint: "recommended quality" },
+] as const;
+
+const RECOMMENDED_STRIDE = 4;
+const RECOMMENDED_MAX_SIDE = 1200;
+const DEFAULT_SMOKE_STRIDE = 8;
+
+function fileKey(file: File): string {
+  return `${file.webkitRelativePath || file.name}:${file.size}:${file.lastModified}`;
 }
 
-function extensionOf(name: string): string {
-  const index = name.lastIndexOf(".");
-  return index === -1 ? "" : name.slice(index).toLowerCase();
+function readDirectoryEntries(reader: FileSystemDirectoryReader): Promise<FileSystemEntry[]> {
+  return new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+}
+
+async function filesFromEntry(entry: FileSystemEntry): Promise<File[]> {
+  if (entry.isFile) {
+    return [
+      await new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject),
+      ),
+    ];
+  }
+  if (entry.isDirectory) {
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    const collected: File[] = [];
+    // readEntries returns batches; an empty batch means the directory is done.
+    for (;;) {
+      const children = await readDirectoryEntries(reader);
+      if (children.length === 0) break;
+      for (const child of children) collected.push(...(await filesFromEntry(child)));
+    }
+    return collected;
+  }
+  return [];
+}
+
+function statusLabel(image: PreparedImage): string {
+  switch (image.status) {
+    case "pending":
+      return "pending";
+    case "converting":
+      return "converting…";
+    case "ready":
+      return "ready";
+    case "error":
+      return "failed";
+  }
+}
+
+function statusClasses(image: PreparedImage): string {
+  switch (image.status) {
+    case "pending":
+      return "text-gray-500";
+    case "converting":
+      return "text-blue-700";
+    case "ready":
+      return "text-green-700";
+    case "error":
+      return "text-red-700";
+  }
 }
 
 export default function UploadPage() {
   const { projectId } = useParams();
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const filesInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [files, setFiles] = useState<PickedFile[]>([]);
+  const [images, setImages] = useState<PreparedImage[]>([]);
+  const imagesRef = useRef<PreparedImage[]>([]);
+  const urlsRef = useRef<Set<string>>(new Set());
+  const nextIdRef = useRef(1);
+  const queueRef = useRef<string[]>([]);
+  const runningRef = useRef(false);
+  const pausedRef = useRef(false);
+
   const [dragging, setDragging] = useState(false);
   const [notices, setNotices] = useState<string[]>([]);
+  const [converting, setConverting] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const [convertMaxSide, setConvertMaxSide] = useState<number>(DEFAULT_MAX_SIDE);
+  const convertMaxSideRef = useRef(convertMaxSide);
+
   const [busy, setBusy] = useState(false);
   const [dataset, setDataset] = useState<Dataset | null>(null);
   const [datasetImageCount, setDatasetImageCount] = useState(0);
+  const [availableDatasets, setAvailableDatasets] = useState<Dataset[]>([]);
+  const [datasetsError, setDatasetsError] = useState<string | null>(null);
+  const [runDatasetId, setRunDatasetId] = useState("");
   const [uploadResult, setUploadResult] = useState<UploadResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const [method, setMethod] = useState<string>("nerfacto");
-  const [maxIterations, setMaxIterations] = useState("");
+  const [method, setMethod] = useState<string>("splatfacto");
+  const [iterations, setIterations] = useState("3000");
+  const [stride, setStride] = useState(RECOMMENDED_STRIDE);
+  const [runMaxSide, setRunMaxSide] = useState(RECOMMENDED_MAX_SIDE);
+  const [smokeStride, setSmokeStride] = useState(String(DEFAULT_SMOKE_STRIDE));
   const [cudaDevice, setCudaDevice] = useState("");
   const [executionTarget, setExecutionTarget] = useState<"local" | "kaggle">("local");
   const [kaggleStatus, setKaggleStatus] = useState<KaggleStatus | null>(null);
@@ -55,6 +145,19 @@ export default function UploadPage() {
   const [runBusy, setRunBusy] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [createdRun, setCreatedRun] = useState<Run | null>(null);
+
+  useEffect(() => {
+    // webkitdirectory is not in React's input types; set it on the real node.
+    folderInputRef.current?.setAttribute("webkitdirectory", "");
+    folderInputRef.current?.setAttribute("directory", "");
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const url of urlsRef.current) URL.revokeObjectURL(url);
+      urlsRef.current.clear();
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -70,13 +173,91 @@ export default function UploadPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!projectId) return;
+    let cancelled = false;
+    listDatasets(projectId)
+      .then((next) => {
+        if (cancelled) return;
+        setAvailableDatasets(next);
+        setRunDatasetId(next.find((item) => item.image_count > 0)?.id ?? "");
+      })
+      .catch((err) => {
+        if (!cancelled) setDatasetsError(errorMessage(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId]);
+
+  // Runs can target any dataset that already has images, including ones from
+  // an earlier visit; the in-session upload dataset wins when present.
+  const selectableDatasets = availableDatasets.filter((item) => item.image_count > 0);
+  if (
+    dataset &&
+    datasetImageCount > 0 &&
+    !selectableDatasets.some((item) => item.id === dataset.id)
+  ) {
+    selectableDatasets.unshift({ ...dataset, image_count: datasetImageCount });
+  }
+  const runDataset =
+    selectableDatasets.find((item) => item.id === runDatasetId) ?? selectableDatasets[0] ?? null;
+
+  function applyUpdate(id: string, patch: Partial<PreparedImage>) {    imagesRef.current = imagesRef.current.map((item) =>
+      item.id === id ? { ...item, ...patch } : item,
+    );
+    setImages(imagesRef.current);
+  }
+
+  async function drainQueue() {
+    if (runningRef.current) return;
+    runningRef.current = true;
+    setConverting(true);
+    try {
+      while (queueRef.current.length > 0 && !pausedRef.current) {
+        const id = queueRef.current.shift();
+        if (!id) continue;
+        const entry = imagesRef.current.find((item) => item.id === id);
+        if (!entry) continue;
+        applyUpdate(id, { status: "converting", error: undefined });
+        try {
+          const converted = await convertToJpeg(entry.file, convertMaxSideRef.current);
+          applyUpdate(id, {
+            status: "ready",
+            converted: converted.file,
+            width: converted.width,
+            height: converted.height,
+            error: undefined,
+          });
+        } catch (err) {
+          applyUpdate(id, { status: "error", error: errorMessage(err) });
+        }
+      }
+    } finally {
+      runningRef.current = false;
+      setConverting(false);
+    }
+  }
+
+  function enqueue(ids: string[]) {
+    if (ids.length === 0) return;
+    queueRef.current.push(...ids);
+    void drainQueue();
+  }
+
   function addFiles(incoming: File[]) {
     const problems: string[] = [];
-    const next = [...files];
+    const next = [...imagesRef.current];
+    const added: string[] = [];
+    let ignored = 0;
+
     for (const file of incoming) {
-      const extension = extensionOf(file.name);
-      if (!ACCEPTED_EXTENSIONS.includes(extension)) {
-        problems.push(`${file.name}: unsupported type (${extension || "no extension"})`);
+      if (!isImageFile(file)) {
+        ignored += 1;
+        continue;
+      }
+      if (file.size === 0) {
+        problems.push(`${file.name}: empty file`);
         continue;
       }
       if (file.size > MAX_FILE_BYTES) {
@@ -85,19 +266,29 @@ export default function UploadPage() {
         );
         continue;
       }
-      const key = `${file.name}:${file.size}:${file.lastModified}`;
-      if (next.some((item) => item.key === key)) {
+      if (next.length >= MAX_FILES) {
+        problems.push(`${file.name}: skipped, the ${MAX_FILES} file limit was reached`);
+        break;
+      }
+      if (next.some((item) => fileKey(item.file) === fileKey(file))) {
         problems.push(`${file.name}: already selected`);
         continue;
       }
-      if (next.length >= MAX_FILES) {
-        problems.push(`${file.name}: skipped, the ${MAX_FILES} file limit was reached`);
-        continue;
-      }
-      next.push({ file, key });
+      const previewUrl = URL.createObjectURL(file);
+      urlsRef.current.add(previewUrl);
+      const id = `img-${nextIdRef.current}`;
+      nextIdRef.current += 1;
+      next.push({ id, file, previewUrl, status: "pending" });
+      added.push(id);
     }
-    setFiles(next);
+
+    if (ignored > 0) {
+      problems.unshift(`${ignored} non-image file${ignored === 1 ? "" : "s"} ignored`);
+    }
+    imagesRef.current = next;
+    setImages(next);
     setNotices(problems);
+    enqueue(added);
   }
 
   function handleInput(event: ChangeEvent<HTMLInputElement>) {
@@ -108,15 +299,81 @@ export default function UploadPage() {
   function handleDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault();
     setDragging(false);
-    addFiles(Array.from(event.dataTransfer.files));
+    // Entries must be read synchronously: the DataTransfer is invalid afterwards.
+    const entries = Array.from(event.dataTransfer.items ?? [])
+      .filter((item) => item.kind === "file")
+      .map((item) =>
+        typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null,
+      )
+      .filter((entry): entry is FileSystemEntry => entry !== null);
+
+    if (entries.length === 0) {
+      addFiles(Array.from(event.dataTransfer.files));
+      return;
+    }
+    void (async () => {
+      const collected: File[] = [];
+      for (const entry of entries) collected.push(...(await filesFromEntry(entry)));
+      if (collected.length === 0) {
+        setNotices(["No files were found in the dropped items."]);
+        return;
+      }
+      addFiles(collected);
+    })();
   }
 
-  function removeFile(key: string) {
-    setFiles((current) => current.filter((item) => item.key !== key));
+  function revoke(url: string) {
+    URL.revokeObjectURL(url);
+    urlsRef.current.delete(url);
+  }
+
+  function removeImage(id: string) {
+    const target = imagesRef.current.find((item) => item.id === id);
+    if (target) revoke(target.previewUrl);
+    imagesRef.current = imagesRef.current.filter((item) => item.id !== id);
+    setImages(imagesRef.current);
+  }
+
+  function clearImages() {
+    for (const item of imagesRef.current) revoke(item.previewUrl);
+    imagesRef.current = [];
+    queueRef.current = [];
+    pausedRef.current = false;
+    setPaused(false);
+    setImages([]);
+    setNotices([]);
+  }
+
+  function togglePause() {
+    pausedRef.current = !pausedRef.current;
+    setPaused(pausedRef.current);
+    if (!pausedRef.current) void drainQueue();
+  }
+
+  function handleConvertMaxSide(value: number) {
+    setConvertMaxSide(value);
+    convertMaxSideRef.current = value;
+    if (imagesRef.current.length === 0) return;
+    // Every file must end up at the same size, so re-queue what is already done.
+    imagesRef.current = imagesRef.current.map((item) => ({
+      ...item,
+      status: "pending",
+      converted: undefined,
+      width: undefined,
+      height: undefined,
+      error: undefined,
+    }));
+    setImages(imagesRef.current);
+    enqueue(imagesRef.current.map((item) => item.id));
   }
 
   async function handleUpload() {
-    if (!projectId || files.length === 0 || busy) return;
+    if (!projectId || busy) return;
+    const ready = imagesRef.current.filter(
+      (item): item is PreparedImage & { converted: File } =>
+        item.status === "ready" && item.converted !== undefined,
+    );
+    if (ready.length === 0) return;
     setBusy(true);
     setError(null);
     try {
@@ -129,14 +386,23 @@ export default function UploadPage() {
         setDataset(target);
         setDatasetImageCount(target.image_count);
       }
+      // Only the normalized JPEGs are uploaded; originals never leave the browser.
       const result = await uploadDatasetFiles(
         target.id,
-        files.map((item) => item.file),
+        ready.map((item) => item.converted),
       );
       setUploadResult(result);
       setDatasetImageCount(result.image_count);
-      setFiles([]);
-      setNotices([]);
+      setRunDatasetId(target.id);
+      setAvailableDatasets((previous) => {
+        if (!previous.some((item) => item.id === target.id)) {
+          return [{ ...target, image_count: result.image_count }, ...previous];
+        }
+        return previous.map((item) =>
+          item.id === target.id ? { ...item, image_count: result.image_count } : item,
+        );
+      });
+      clearImages();
     } catch (err) {
       setError(errorMessage(err));
       setUploadResult(null);
@@ -146,20 +412,32 @@ export default function UploadPage() {
   }
 
   async function handleCreateRun() {
-    if (!projectId || !dataset || runBusy) return;
+    if (!projectId || !runDataset || runBusy) return;
     setRunError(null);
     if (executionTarget === "kaggle" && !kaggleStatus?.configured) {
       setRunError("Kaggle GPU execution is not configured on the backend.");
       return;
     }
-    const config: Record<string, unknown> = { execution_target: executionTarget };
-    if (maxIterations.trim()) {
-      const value = Number(maxIterations);
-      if (!Number.isInteger(value) || value < 1) {
-        setRunError("Max iterations must be a positive integer.");
-        return;
-      }
-      config[method === "tiny_nerf" ? "num_iters" : "max_num_iterations"] = value;
+    const iterationValue = Number(iterations);
+    if (!Number.isInteger(iterationValue) || iterationValue < 1) {
+      setRunError("Iterations must be a positive integer.");
+      return;
+    }
+    const smokeStrideValue = Number(smokeStride);
+    if (!Number.isInteger(smokeStrideValue) || smokeStrideValue < 1) {
+      setRunError("Smoke stride must be a positive integer.");
+      return;
+    }
+    const config: Record<string, unknown> = {
+      execution_target: executionTarget,
+      iterations: iterationValue,
+      stride,
+      max_side: runMaxSide,
+      smoke_stride: smokeStrideValue,
+    };
+    if (executionTarget === "local") {
+      // The local engine reads max_num_iterations; Kaggle's driver reads iterations.
+      config.max_num_iterations = iterationValue;
     }
     if (cudaDevice.trim()) {
       const value = Number(cudaDevice);
@@ -172,7 +450,7 @@ export default function UploadPage() {
     setRunBusy(true);
     try {
       const run = await createRun(projectId, {
-        dataset_id: dataset.id,
+        dataset_id: runDataset.id,
         method,
         config,
       });
@@ -195,6 +473,10 @@ export default function UploadPage() {
     );
   }
 
+  const summary = summarizeImages(images);
+  const remaining = summary.pending + summary.converting;
+  const readyCount = summary.ready;
+
   return (
     <div className="mx-auto max-w-4xl p-6">
       <p className="text-sm text-gray-500">
@@ -216,19 +498,38 @@ export default function UploadPage() {
           dragging ? "border-blue-500 bg-blue-50" : "border-gray-300"
         }`}
       >
-        <p className="mb-2 text-gray-700">Drag and drop PNG, JPEG or WebP images here.</p>
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
-          className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100"
-        >
-          Choose files
-        </button>
+        <p className="mb-2 text-gray-700">
+          Drag and drop images or a whole folder here. Files are re-encoded to JPEG before
+          upload.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={() => filesInputRef.current?.click()}
+            className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100"
+          >
+            Choose files
+          </button>
+          <button
+            type="button"
+            onClick={() => folderInputRef.current?.click()}
+            className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100"
+          >
+            Choose folder
+          </button>
+        </div>
         <input
-          ref={inputRef}
+          ref={filesInputRef}
           type="file"
           multiple
           accept={ACCEPT_ATTR}
+          onChange={handleInput}
+          className="hidden"
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
           onChange={handleInput}
           className="hidden"
         />
@@ -236,41 +537,102 @@ export default function UploadPage() {
 
       {notices.length > 0 && (
         <ul className="mt-3 list-disc space-y-1 rounded border border-amber-300 bg-amber-50 p-3 pl-8 text-sm text-amber-800">
-          {notices.map((notice) => (
-            <li key={notice}>{notice}</li>
+          {notices.map((notice, index) => (
+            <li key={`${index}-${notice}`}>{notice}</li>
           ))}
         </ul>
       )}
 
-      {files.length > 0 && (
+      {datasetsError && (
+        <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+          Could not list existing datasets: {datasetsError}
+        </p>
+      )}
+
+      {images.length > 0 && (
         <div className="mt-4 rounded border border-gray-200">
-          <div className="flex items-center justify-between border-b border-gray-200 px-3 py-2">
-            <h2 className="font-semibold">Selected files ({files.length})</h2>
-            <button
-              type="button"
-              onClick={() => setFiles([])}
-              className="text-sm text-gray-600 underline"
-            >
-              Clear
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-2">
+            <h2 className="font-semibold">Selected images ({images.length})</h2>
+            <div className="flex flex-wrap items-center gap-3 text-sm">
+              <label className="flex items-center gap-1 text-gray-700">
+                Max side
+                <select
+                  value={convertMaxSide}
+                  onChange={(event) => handleConvertMaxSide(Number(event.target.value))}
+                  className="rounded border border-gray-300 px-1 py-0.5"
+                >
+                  {MAX_SIDE_CHOICES.map((size) => (
+                    <option key={size} value={size}>
+                      {size}px
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {(converting || paused || remaining > 0) && (
+                <button type="button" onClick={togglePause} className="underline">
+                  {paused ? "Resume conversion" : "Pause conversion"}
+                </button>
+              )}
+              <button type="button" onClick={clearImages} className="text-gray-600 underline">
+                Clear
+              </button>
+            </div>
           </div>
-          <ul className="divide-y divide-gray-100">
-            {files.map((item) => (
-              <li
-                key={item.key}
-                className="flex items-center justify-between gap-3 px-3 py-1.5 text-sm"
-              >
-                <span className="truncate">{item.file.name}</span>
-                <span className="flex shrink-0 items-center gap-3 text-gray-500">
-                  {formatBytes(item.file.size)}
-                  <button
-                    type="button"
-                    onClick={() => removeFile(item.key)}
-                    className="underline"
-                  >
-                    Remove
-                  </button>
+
+          <div className="border-b border-gray-100 px-3 py-2 text-sm">
+            <p>
+              {summary.ready} converted, {summary.failed} failed
+              {remaining > 0 ? `, ${remaining} remaining` : ""}
+              {summary.convertedBytes > 0
+                ? ` · ${formatBytes(summary.convertedBytes)} of JPEGs`
+                : ""}
+            </p>
+            {summary.failures.length > 0 && (
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-red-700">
+                {summary.failures.slice(0, 10).map((failure, index) => (
+                  <li key={`${index}-${failure.name}-${failure.error}`}>
+                    {failure.name}: {failure.error}
+                  </li>
+                ))}
+                {summary.failures.length > 10 && (
+                  <li>and {summary.failures.length - 10} more…</li>
+                )}
+              </ul>
+            )}
+          </div>
+
+          <ul className="max-h-80 divide-y divide-gray-100 overflow-auto">
+            {images.map((image) => (
+              <li key={image.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+                <img
+                  src={image.previewUrl}
+                  alt=""
+                  onError={(event) => {
+                    // HEIC and friends cannot be previewed by most browsers.
+                    event.currentTarget.style.display = "none";
+                  }}
+                  className="h-10 w-10 shrink-0 rounded border border-gray-200 object-cover"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate">{image.file.name}</p>
+                  <p className="text-xs text-gray-500">
+                    {formatBytes(image.file.size)} original
+                    {image.status === "ready" && image.converted
+                      ? ` · ${image.width}×${image.height} JPEG · ${formatBytes(image.converted.size)}`
+                      : ""}
+                    {image.status === "error" ? ` · ${image.error}` : ""}
+                  </p>
+                </div>
+                <span className={`shrink-0 text-xs ${statusClasses(image)}`}>
+                  {statusLabel(image)}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => removeImage(image.id)}
+                  className="shrink-0 text-gray-600 underline"
+                >
+                  Remove
+                </button>
               </li>
             ))}
           </ul>
@@ -281,15 +643,29 @@ export default function UploadPage() {
         <button
           type="button"
           onClick={handleUpload}
-          disabled={files.length === 0 || busy}
+          disabled={readyCount === 0 || busy}
           className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
         >
-          {busy ? "Uploading files…" : dataset ? `Upload into dataset ${dataset.id}` : "Upload files"}
+          {busy
+            ? "Uploading files…"
+            : dataset
+              ? `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"} into dataset ${dataset.id}`
+              : `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"}`}
         </button>
         {busy && (
           <span className="text-sm text-gray-600">
             Waiting for the server to validate and store the files. No progress percentage is
             shown because the API does not report one.
+          </span>
+        )}
+        {!busy && remaining > 0 && readyCount > 0 && (
+          <span className="text-sm text-gray-600">
+            {remaining} image(s) are still being converted and will not be uploaded.
+          </span>
+        )}
+        {!busy && readyCount === 0 && images.length > 0 && remaining === 0 && (
+          <span className="text-sm text-red-700">
+            No image converted successfully; remove the failed ones or add more.
           </span>
         )}
       </div>
@@ -336,7 +712,7 @@ export default function UploadPage() {
         </div>
       )}
 
-      {dataset && datasetImageCount > 0 && (
+      {runDataset && (
         <section className="mt-8 border-t border-gray-200 pt-6">
           <h2 className="mb-1 text-xl font-bold">Configure reconstruction run</h2>
           <p className="mb-4 text-sm text-gray-600">
@@ -344,7 +720,26 @@ export default function UploadPage() {
             status, logs and metrics reported by the worker.
           </p>
 
-          <div className="grid gap-4 sm:grid-cols-3">
+          <div className="grid gap-4 sm:grid-cols-2">
+            {selectableDatasets.length > 1 && (
+              <label className="text-sm sm:col-span-2">
+                <span className="mb-1 block font-medium">Dataset</span>
+                <select
+                  value={runDataset.id}
+                  onChange={(event) => setRunDatasetId(event.target.value)}
+                  className="w-full rounded border border-gray-300 px-2 py-1.5 sm:w-96"
+                >
+                  {selectableDatasets.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name} · {item.image_count} image(s)
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-xs text-gray-500">
+                  The run trains on this dataset's stored images.
+                </span>
+              </label>
+            )}
             <label className="text-sm">
               <span className="mb-1 block font-medium">Method</span>
               <select
@@ -355,36 +750,91 @@ export default function UploadPage() {
                 {METHODS.map((item) => (
                   <option key={item.value} value={item.value}>
                     {item.label}
+                    {item.value === "splatfacto" ? " (recommended for speed)" : ""}
                   </option>
                 ))}
               </select>
+              <span className="mt-1 block text-xs text-gray-500">
+                {METHODS.find((item) => item.value === method)?.hint}
+              </span>
             </label>
-            <label className="text-sm">
-              <span className="mb-1 block font-medium">Max iterations (optional)</span>
+
+            <div className="text-sm">
+              <span className="mb-1 block font-medium">Iterations</span>
               <input
                 type="number"
                 min={1}
                 step={1}
-                value={maxIterations}
-                onChange={(event) => setMaxIterations(event.target.value)}
-                placeholder="engine default"
+                value={iterations}
+                onChange={(event) => setIterations(event.target.value)}
                 className="w-full rounded border border-gray-300 px-2 py-1.5"
               />
-            </label>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {ITERATION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    onClick={() => setIterations(String(preset.value))}
+                    className={`rounded border px-2 py-0.5 text-xs ${
+                      Number(iterations) === preset.value
+                        ? "border-gray-900 bg-gray-900 text-white"
+                        : "border-gray-300 text-gray-700 hover:bg-gray-100"
+                    }`}
+                  >
+                    {preset.value.toLocaleString()}
+                    {preset.hint ? ` · ${preset.hint}` : ""}
+                  </button>
+                ))}
+              </div>
+              <span className="mt-1 block text-xs text-gray-500">
+                More iterations refine the scene but take proportionally longer.
+              </span>
+            </div>
+
             <label className="text-sm">
-              <span className="mb-1 block font-medium">CUDA device (optional)</span>
-              <input
-                type="number"
-                min={0}
-                step={1}
-                value={cudaDevice}
-                onChange={(event) => setCudaDevice(event.target.value)}
-                placeholder="e.g. 0"
-                className="w-full rounded border border-gray-300 px-2 py-1.5"
-              />
-              <span className="text-xs text-gray-500">Only used by GPU methods.</span>
+              <span className="mb-1 block font-medium">
+                Stride
+                <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                  recommended {RECOMMENDED_STRIDE}
+                </span>
+              </span>
+              <span className="flex items-center gap-3">
+                <input
+                  type="range"
+                  min={1}
+                  max={8}
+                  step={1}
+                  value={stride}
+                  onChange={(event) => setStride(Number(event.target.value))}
+                  className="w-full"
+                />
+                <span className="w-6 text-right font-mono">{stride}</span>
+              </span>
+              <span className="mt-1 block text-xs text-gray-500">
+                Take every Nth image for COLMAP: a higher stride means fewer images and faster
+                preprocessing.
+              </span>
             </label>
-            <label className="text-sm sm:col-span-3">
+
+            <label className="text-sm">
+              <span className="mb-1 block font-medium">Max side (COLMAP)</span>
+              <select
+                value={runMaxSide}
+                onChange={(event) => setRunMaxSide(Number(event.target.value))}
+                className="w-full rounded border border-gray-300 px-2 py-1.5"
+              >
+                {MAX_SIDE_CHOICES.map((size) => (
+                  <option key={size} value={size}>
+                    {size}px{size === RECOMMENDED_MAX_SIDE ? " (recommended)" : ""}
+                  </option>
+                ))}
+              </select>
+              <span className="mt-1 block text-xs text-gray-500">
+                Longest side COLMAP works at; smaller is faster and less accurate.
+              </span>
+            </label>
+
+            <label className="text-sm sm:col-span-2">
               <span className="mb-1 block font-medium">Execution</span>
               <select
                 value={executionTarget}
@@ -427,6 +877,43 @@ export default function UploadPage() {
                 </span>
               )}
             </label>
+
+            <details className="text-sm sm:col-span-2">
+              <summary className="cursor-pointer font-medium text-gray-700">
+                Advanced options
+              </summary>
+              <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                <label className="text-sm">
+                  <span className="mb-1 block font-medium">Smoke stride</span>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={smokeStride}
+                    onChange={(event) => setSmokeStride(event.target.value)}
+                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                  />
+                  <span className="mt-1 block text-xs text-gray-500">
+                    Image stride for the Kaggle smoke-test pass (default {DEFAULT_SMOKE_STRIDE}).
+                  </span>
+                </label>
+                <label className="text-sm">
+                  <span className="mb-1 block font-medium">CUDA device (optional)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={cudaDevice}
+                    onChange={(event) => setCudaDevice(event.target.value)}
+                    placeholder="e.g. 0"
+                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                  />
+                  <span className="mt-1 block text-xs text-gray-500">
+                    Only used by GPU methods.
+                  </span>
+                </label>
+              </div>
+            </details>
           </div>
 
           <button
