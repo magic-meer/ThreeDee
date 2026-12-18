@@ -456,6 +456,134 @@ def test_kaggle_waits_for_dataset_ready_before_pushing(db_url, kaggle_env, tmp_p
     assert fake.kernels  # pushed only after the dataset was ready
 
 
+class FlakyKaggleClient(FakeKaggleClient):
+    """Fake client whose dataset upload raises ``error`` for the first ``failures`` calls."""
+
+    def __init__(self, failures: int, error: Exception, **kwargs):
+        super().__init__(**kwargs)
+        self.failures = failures
+        self.error = error
+        self.ensure_calls = 0
+
+    def ensure_dataset(self, slug: str, files_dir) -> str:
+        self.ensure_calls += 1
+        if self.ensure_calls <= self.failures:
+            raise self.error
+        return super().ensure_dataset(slug, files_dir)
+
+
+def test_transient_kaggle_error_classification():
+    requests = pytest.importorskip("requests")
+    from worker.main import _transient_kaggle_error
+
+    response = requests.Response()
+    response.status_code = 503
+    assert _transient_kaggle_error(requests.exceptions.ConnectionError("dns")) == "connection error"
+    assert _transient_kaggle_error(requests.exceptions.Timeout()) == "timeout"
+    assert _transient_kaggle_error(requests.exceptions.HTTPError(response=response)) == "HTTP 503"
+    response.status_code = 429
+    assert _transient_kaggle_error(requests.exceptions.HTTPError(response=response)) == "HTTP 429"
+    # Non-transient: a client error is a real failure, not a network blip.
+    response.status_code = 404
+    assert _transient_kaggle_error(requests.exceptions.HTTPError(response=response)) is None
+    assert _transient_kaggle_error(ValueError("bad config")) is None
+
+
+def test_kaggle_network_error_requeues_instead_of_failing(db_url, kaggle_env, tmp_path):
+    requests = pytest.importorskip("requests")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(
+        1, requests.exceptions.ConnectionError("Failed to resolve 'api.kaggle.com'")
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    # Re-queued, not processed to completion: run_forever's poll interval is the backoff.
+    assert worker.run_once() is False
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "QUEUED"
+    assert stored["worker_id"] is None
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "KAGGLE_NETWORK_RETRY"
+    assert error["retryable"] is True
+    assert "api.kaggle.com" in error["message"]
+    assert json.loads(stored["progress_json"])["kaggle_attempt"] == 1
+    assert fake.ensure_calls == 1
+
+
+def test_kaggle_retry_succeeds_and_clears_the_stale_error(db_url, kaggle_env, tmp_path):
+    requests = pytest.importorskip("requests")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(
+        1,
+        requests.exceptions.ConnectionError("temporary DNS failure"),
+        output_files={"result_manifest.json": json.dumps(_manifest())},
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is False
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    # The retry error from the first attempt must not survive the successful one.
+    assert stored["error_json"] is None
+    assert fake.ensure_calls == 2
+
+
+def test_kaggle_network_error_fails_after_max_attempts(db_url, kaggle_env, tmp_path):
+    requests = pytest.importorskip("requests")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(99, requests.exceptions.ConnectionError("no network"))
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is False
+    assert json.loads(queue.get_run(run["id"])["progress_json"])["kaggle_attempt"] == 1
+    assert worker.run_once() is False
+    assert json.loads(queue.get_run(run["id"])["progress_json"])["kaggle_attempt"] == 2
+    # Third consecutive failure exhausts KAGGLE_MAX_ATTEMPTS (default 3).
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "WORKER_ERROR"
+    assert "no network" in error["traceback"]
+    assert fake.ensure_calls == 3
+
+
+def test_kaggle_max_attempts_env_caps_retries(db_url, kaggle_env, tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    monkeypatch.setenv("KAGGLE_MAX_ATTEMPTS", "1")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(99, requests.exceptions.ConnectionError("no network"))
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    assert queue.get_run(run["id"])["status"] == "FAILED"
+    assert fake.ensure_calls == 1
+
+
+def test_kaggle_non_transient_error_still_fails_immediately(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(99, ValueError("bad config"))
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    assert json.loads(stored["error_json"])["code"] == "WORKER_ERROR"
+    assert fake.ensure_calls == 1
+    assert "kaggle_attempt" not in json.loads(stored["progress_json"])
+
+
 def test_kaggle_dataset_processing_error_fails_clearly(db_url, kaggle_env, tmp_path, monkeypatch):
     monkeypatch.setattr("worker.main.DATASET_READY_POLL_SECONDS", 0.0)
     queue = JobQueue("worker-kaggle")

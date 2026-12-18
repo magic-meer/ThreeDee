@@ -44,6 +44,10 @@ STALE_SECONDS = 300.0
 # not be pushed until it is mounted.
 DATASET_READY_POLL_SECONDS = 10.0
 DATASET_FAILED_STATUSES = {"error", "failed"}
+# Transient Kaggle/network failures re-queue the run instead of failing it.
+KAGGLE_MAX_ATTEMPTS = 3
+KAGGLE_RETRY_CODE = "KAGGLE_NETWORK_RETRY"
+TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 # tqdm line written by the Kaggle SDK while uploading, e.g.
 # "45%|███ | 4.41M/9.37M [08:51<13:50, 6.27kB/s]".
@@ -172,6 +176,44 @@ def _read_json(path: str | None) -> Any | None:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _kaggle_max_attempts() -> int:
+    raw = os.environ.get("KAGGLE_MAX_ATTEMPTS", "").strip()
+    try:
+        value = int(raw) if raw else KAGGLE_MAX_ATTEMPTS
+    except ValueError:
+        value = KAGGLE_MAX_ATTEMPTS
+    return max(1, value)
+
+
+def _progress(run: dict[str, Any]) -> dict[str, Any]:
+    try:
+        progress = json.loads(run.get("progress_json") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return progress if isinstance(progress, dict) else {}
+
+
+def _transient_kaggle_error(exc: BaseException) -> str | None:
+    """Describe ``exc`` when it is a retryable Kaggle network failure.
+
+    ``requests`` is imported lazily: the worker still runs without it, it just
+    cannot classify any exception as transient.
+    """
+    try:
+        import requests
+    except ImportError:
+        return None
+    if isinstance(exc, requests.exceptions.Timeout):
+        return "timeout"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "connection error"
+    if isinstance(exc, requests.exceptions.HTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        if status in TRANSIENT_HTTP_STATUSES:
+            return f"HTTP {status}"
+    return None
 
 
 def _run_status(manifest: Any | None, returncode: int, cancelled: bool) -> str:
@@ -309,8 +351,9 @@ class Worker:
         print(f"[worker] claimed run {run['id']} ({run['method']})")
         paths = _run_paths(run)
         run.update(paths)
-        # Persist resolved paths and move to TRAINING in one write.
-        self.queue.release(run["id"], "TRAINING", **paths)
+        # Persist resolved paths and move to TRAINING in one write. A re-queued
+        # run starts clean: its previous retry/cancel error no longer applies.
+        self.queue.release(run["id"], "TRAINING", error_json=None, **paths)
         return run
 
     def _dispatch(self, run: dict[str, Any]) -> dict[str, Any]:
@@ -332,6 +375,48 @@ class Worker:
         except (ValueError, TypeError):
             return {}
         return config if isinstance(config, dict) else {}
+
+    @staticmethod
+    def _kaggle_attempt(run: dict[str, Any]) -> int:
+        value = _progress(run).get("kaggle_attempt", 0)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+    def _kaggle_retry_pending(self, run: dict[str, Any]) -> bool:
+        return self._kaggle_attempt(run) + 1 < _kaggle_max_attempts()
+
+    def _retry_kaggle_network(self, run: dict[str, Any], exc: BaseException) -> bool:
+        """Re-queue a Kaggle run after a transient network failure.
+
+        Returns True when the run was re-queued. The backoff is the worker poll
+        interval: run_once returns False so run_forever sleeps before the run is
+        claimable again.
+        """
+        reason = _transient_kaggle_error(exc)
+        if reason is None or self._run_config(run).get("execution_target") != "kaggle":
+            return False
+        attempt = self._kaggle_attempt(run) + 1
+        if attempt >= _kaggle_max_attempts():
+            # Last attempt: report the underlying failure as before.
+            return False
+        progress = _progress(run)
+        progress.update({"stage": "kaggle_retry", "kaggle_attempt": attempt, "retry_reason": reason})
+        self.queue.release(
+            run["id"],
+            "QUEUED",
+            error_json=json.dumps(
+                {
+                    "code": KAGGLE_RETRY_CODE,
+                    "message": str(exc)[:1000] or reason,
+                    "retryable": True,
+                }
+            ),
+            progress_json=json.dumps(progress),
+        )
+        print(
+            f"[worker] run {run['id']} re-queued "
+            f"(Kaggle {reason}, attempt {attempt}/{_kaggle_max_attempts()})"
+        )
+        return True
 
     def _dispatch_local(self, run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         """Write the job spec, launch the engine CLI, stream logs to the run log."""
@@ -528,6 +613,12 @@ class Worker:
                 )
                 log(f"downloaded {len(files)} output file(s)")
             except Exception as exc:
+                if (
+                    status.get("status") != "ERROR"
+                    and _transient_kaggle_error(exc)
+                    and self._kaggle_retry_pending(run)
+                ):
+                    raise  # transient network failure: run_once re-queues the run
                 if status.get("status") == "ERROR":
                     return fail(
                         "KAGGLE_KERNEL_ERROR",
@@ -696,7 +787,10 @@ class Worker:
         exec_result: dict[str, Any] | None = None
         try:
             exec_result = self._dispatch(run)
-        except Exception:
+        except Exception as exc:
+            if self._retry_kaggle_network(run, exc):
+                # Backoff: run_forever sleeps its poll interval before re-claiming.
+                return False
             traceback.print_exc()
             exec_result = {
                 "returncode": 1,
