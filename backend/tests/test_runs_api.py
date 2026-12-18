@@ -47,6 +47,7 @@ def _seed_run(
     manifest_path: str | None = None,
     progress: dict | None = None,
     error: dict | None = None,
+    created_at: datetime | None = None,
 ) -> None:
     session = get_session()
     try:
@@ -70,6 +71,7 @@ def _seed_run(
                 error_json=json.dumps(error) if error is not None else None,
                 worker_id="worker-1" if heartbeat_at is not None else None,
                 heartbeat_at=heartbeat_at,
+                created_at=created_at,
             )
         )
         session.commit()
@@ -281,6 +283,17 @@ def test_run_detail_includes_progress_error_and_timestamps(client):
     assert body["progress"] == {"stage": "training", "elapsed_seconds": 3.5}
     assert body["error"]["code"] == "ENGINE_EXIT"
     assert body["created_at"] is not None
+
+
+def test_list_runs_newest_first(client):
+    _seed_run(run_id="run-old", created_at=datetime(2024, 1, 1, tzinfo=timezone.utc))
+    _seed_run(run_id="run-new", created_at=datetime(2024, 6, 1, tzinfo=timezone.utc))
+
+    runs = client.get("/api/v1/runs").json()["runs"]
+    assert [run["id"] for run in runs] == ["run-new", "run-old"]
+
+    filtered = client.get("/api/v1/runs", params={"project_id": "proj-1"}).json()["runs"]
+    assert [run["id"] for run in filtered] == ["run-new", "run-old"]
 
 
 def test_api_timestamps_are_utc_iso8601(client):

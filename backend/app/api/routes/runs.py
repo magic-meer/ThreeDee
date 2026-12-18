@@ -624,7 +624,7 @@ async def list_runs(project_id: str | None = None) -> dict[str, list[dict]]:
         query = session.query(Run)
         if project_id:
             query = query.filter(Run.project_id == project_id)
-        runs = query.all()
+        runs = query.order_by(Run.created_at.desc()).all()
         return {"runs": [_run_to_dict(r) for r in runs]}
     finally:
         session.close()
