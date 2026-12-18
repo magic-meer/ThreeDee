@@ -160,14 +160,23 @@ def _read_colmap_points3d_bin(path: Path) -> int:
 
 
 def _model_dir(sparse_dir: Path) -> Path | None:
+    """Pick the LARGEST reconstructed sub-model: the mapper can emit several when
+    the scene splits, and sparse/0 is not necessarily the main one."""
     if (sparse_dir / "images.bin").is_file() or (sparse_dir / "images.txt").is_file():
         return sparse_dir
     if not sparse_dir.is_dir():
         return None
-    for candidate in sorted(sparse_dir.iterdir(), key=lambda item: item.name):
-        if candidate.is_dir() and ((candidate / "images.bin").is_file() or (candidate / "images.txt").is_file()):
-            return candidate
-    return None
+    candidates = [
+        candidate
+        for candidate in sorted(sparse_dir.iterdir(), key=lambda item: item.name)
+        if candidate.is_dir() and ((candidate / "images.bin").is_file() or (candidate / "images.txt").is_file())
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    best = max(candidates, key=lambda candidate: _registered_and_sparse_counts(candidate)[0])
+    return best
 
 
 def _registered_and_sparse_counts(model_dir: Path) -> tuple[int, int]:

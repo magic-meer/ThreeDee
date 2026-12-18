@@ -347,3 +347,19 @@ def test_run_colmap_failure_includes_streamed_tail():
             "test_stage",
             None,
         )
+
+
+def test_model_dir_picks_largest_submodel(tmp_path: Path):
+    from scene_engine.camera.colmap import _model_dir
+
+    sparse = tmp_path / "sparse"
+    for name, count in (("0", 2), ("1", 5)):
+        model = sparse / name
+        model.mkdir(parents=True)
+        lines = []
+        for index in range(count):
+            lines.append(f"{index + 1} 1 0 0 0 0 0 0 image_{index}.jpg")
+            lines.append("0.5 0.5 -1.0 1 1")
+        (model / "images.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    assert _model_dir(sparse).name == "1"
