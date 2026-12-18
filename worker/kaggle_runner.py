@@ -146,11 +146,14 @@ def build_kernel_dir(
     template = json.loads((REMOTE_DIR / "kernel-metadata.template.json").read_text(encoding="utf-8"))
     if not isinstance(template, dict):
         raise KaggleRunError("KAGGLE_INVALID_KERNEL", "kernel metadata template is not an object")
-    kernel_ref = f"{username}/{run_slug(kernel_prefix, run_id)}"
+    kernel_slug = run_slug(kernel_prefix, run_id)
+    kernel_ref = f"{username}/{kernel_slug}"
     template.update(
         {
             "id": kernel_ref,
-            "title": f"ThreeDee {run_id}"[:SLUG_LIMIT],
+            # Kaggle derives a NEW kernel's slug from its title; if they differ the
+            # pushed kernel gets another slug and status polling fails with a 403.
+            "title": kernel_slug,
             "dataset_sources": [dataset_ref],
             "enable_gpu": True,
             "enable_internet": True,
