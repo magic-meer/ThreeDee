@@ -36,6 +36,7 @@ BUNDLE_ARCHIVE_FILE = "bundle.zip"
 # Fixed zip metadata so identical captures produce identical archives.
 ARCHIVE_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 DEFAULT_POLL_SECONDS = 60.0
+DEFAULT_DATASET_READY_TIMEOUT_SECONDS = 600.0
 COPY_CHUNK = 1024 * 1024
 SLUG_LIMIT = 50
 
@@ -56,13 +57,22 @@ class KaggleRunError(RuntimeError):
         self.code = code
 
 
-def poll_seconds() -> float:
-    raw = os.environ.get("KAGGLE_POLL_SECONDS", "").strip()
+def _float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
     try:
-        value = float(raw) if raw else DEFAULT_POLL_SECONDS
+        value = float(raw) if raw else default
     except ValueError:
-        value = DEFAULT_POLL_SECONDS
+        value = default
     return max(0.0, value)
+
+
+def poll_seconds() -> float:
+    return _float_env("KAGGLE_POLL_SECONDS", DEFAULT_POLL_SECONDS)
+
+
+def dataset_ready_timeout() -> float:
+    """How long to wait for Kaggle to finish processing an uploaded dataset."""
+    return _float_env("KAGGLE_DATASET_READY_TIMEOUT_SECONDS", DEFAULT_DATASET_READY_TIMEOUT_SECONDS)
 
 
 def _now_iso() -> str:

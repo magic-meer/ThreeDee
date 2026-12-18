@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -27,6 +28,7 @@ from worker.kaggle_runner import (
     build_bundle,
     build_kernel_dir,
     copy_output_bundle,
+    dataset_ready_timeout,
     dataset_slug,
     kaggle_config,
     persist_run_records,
@@ -38,6 +40,75 @@ from worker.queue import JobQueue
 POLL_INTERVAL = 2.0
 HEARTBEAT_INTERVAL = 15.0
 STALE_SECONDS = 300.0
+# Kaggle processes an uploaded dataset version asynchronously; the kernel must
+# not be pushed until it is mounted.
+DATASET_READY_POLL_SECONDS = 10.0
+DATASET_FAILED_STATUSES = {"error", "failed"}
+
+# tqdm line written by the Kaggle SDK while uploading, e.g.
+# "45%|███ | 4.41M/9.37M [08:51<13:50, 6.27kB/s]".
+_UPLOAD_PROGRESS_RE = re.compile(
+    r"(?P<percent>\d{1,3})%\s*\|[^|]*\|\s*"
+    r"(?P<uploaded>[^\s/]+)/(?P<total>[^\s\]]+)\s*"
+    r"\[(?P<elapsed>[^<\]]+)<(?P<eta>[^,\]]+),\s*(?P<speed>[^\]]+?)\s*\]"
+)
+# Upload trouble the SDK reports on stderr: retries, failed uploads, broken connections.
+_UPLOAD_RETRY_RE = re.compile(r"retry|retrying|failed|connection", re.IGNORECASE)
+
+
+class _UploadProgressTee:
+    """Forward stderr while the Kaggle SDK uploads, parsing tqdm and retry lines.
+
+    tqdm redraws its bar with ``\\r`` and the SDK prints errors with ``\\n``, so
+    both split lines. Only what the SDK actually printed is reported: an
+    unparsed line yields no progress fields.
+    """
+
+    _MAX_BUFFER = 4096
+
+    def __init__(self, stream: Any, on_progress: Callable[[dict[str, Any]], None]) -> None:
+        self._stream = stream
+        self._on_progress = on_progress
+        self._buffer = ""
+        self.retries = 0
+        self.last_retry_message: str | None = None
+
+    def write(self, text: str) -> int:
+        written = self._stream.write(text)
+        self._buffer += text
+        lines = re.split(r"[\r\n]", self._buffer)
+        # Keep only an unterminated tail, capped so a bar without newlines cannot grow forever.
+        self._buffer = lines.pop()[-self._MAX_BUFFER :]
+        for line in lines:
+            self._handle(line)
+        return written
+
+    def _handle(self, line: str) -> None:
+        line = line.strip()
+        if not line:
+            return
+        match = _UPLOAD_PROGRESS_RE.search(line)
+        if match is not None:
+            self._on_progress(
+                {
+                    "percent": int(match.group("percent")),
+                    "uploaded": match.group("uploaded"),
+                    "total": match.group("total"),
+                    "speed": match.group("speed"),
+                    "eta": match.group("eta"),
+                }
+            )
+            return
+        if _UPLOAD_RETRY_RE.search(line):
+            self.retries += 1
+            self.last_retry_message = line[:300]
+            self._on_progress({"retry": self.retries, "retry_message": self.last_retry_message})
+
+    def flush(self) -> None:
+        self._stream.flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
 
 
 def _now() -> datetime:
@@ -377,10 +448,50 @@ class Worker:
                 )
                 log(f"bundle: {image_count} image(s) + config.json from {dataset_path}")
                 self._report(run, "uploading_dataset", started)
-                dataset_ref = self._heartbeat_while(
-                    run, "uploading_dataset", client.ensure_dataset, dataset_slug(run["id"]), bundle_dir
-                )
+                upload_state: dict[str, Any] = {"stage": "uploading_dataset"}
+
+                def on_upload_progress(fields: dict[str, Any]) -> None:
+                    upload_state.update(fields)
+                    upload_state["elapsed_seconds"] = round(time.monotonic() - started, 1)
+                    self.queue.heartbeat(run["id"], dict(upload_state))
+
+                tee = _UploadProgressTee(sys.stderr, on_upload_progress)
+                original_stderr = sys.stderr
+                sys.stderr = tee
+                try:
+                    dataset_ref = self._heartbeat_while(
+                        run, "uploading_dataset", client.ensure_dataset, dataset_slug(run["id"]), bundle_dir
+                    )
+                finally:
+                    sys.stderr = original_stderr
                 log(f"dataset uploaded: {dataset_ref}")
+
+                # Kaggle processes a dataset version asynchronously; the kernel
+                # must not be pushed before it is mounted.
+                ready_deadline = time.monotonic() + dataset_ready_timeout()
+                while True:
+                    dataset_state = str(client.dataset_status(dataset_ref)).strip().lower() or "unknown"
+                    if dataset_state == "ready":
+                        break
+                    if dataset_state in DATASET_FAILED_STATUSES:
+                        return fail(
+                            "KAGGLE_DATASET_ERROR",
+                            f"Kaggle dataset {dataset_ref} processing failed (status {dataset_state!r})",
+                        )
+                    if time.monotonic() >= ready_deadline:
+                        return fail(
+                            "KAGGLE_DATASET_NOT_READY",
+                            f"Kaggle dataset {dataset_ref} was not ready after "
+                            f"{dataset_ready_timeout():.0f}s (status {dataset_state!r})",
+                        )
+                    progress = {
+                        "stage": "waiting_dataset_ready",
+                        "dataset_status": dataset_state,
+                        "elapsed_seconds": round(time.monotonic() - started, 1),
+                    }
+                    if not self._wait(run, progress, DATASET_READY_POLL_SECONDS):
+                        return fail("LEASE_LOST", "lease lost while waiting for the dataset to be ready")
+                log(f"dataset ready: {dataset_ref}")
                 kernel_ref = build_kernel_dir(
                     kernel_dir,
                     username=kaggle_username(),

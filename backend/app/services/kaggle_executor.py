@@ -162,6 +162,17 @@ class KaggleClient:
                 raise
         return ref
 
+    def dataset_status(self, dataset_ref: str) -> str:
+        """Normalized (lowercase) processing status of a dataset version.
+
+        Kaggle processes an uploaded version asynchronously (``processing``,
+        ``ready``, ``error``...); a kernel that mounts it must wait for ``ready``.
+        """
+        if not isinstance(dataset_ref, str) or not dataset_ref.strip():
+            raise KaggleConfigError("A dataset reference is required")
+        status = self._client().dataset_status(dataset_ref.strip())
+        return str(status or "").strip().lower()
+
     def push_kernel(self, kernel_dir: str | Path) -> str:
         """Force GPU+internet in kernel-metadata.json and push the kernel."""
         folder = Path(kernel_dir)

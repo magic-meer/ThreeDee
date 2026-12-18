@@ -13,7 +13,7 @@ import pytest
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
 from worker.executor import JobExecutor
-from worker.kaggle_runner import build_bundle, run_slug
+from worker.kaggle_runner import build_bundle, dataset_slug, run_slug
 from worker.main import Worker
 from worker.queue import JobQueue
 
@@ -63,11 +63,13 @@ def _manifest(**overrides) -> dict:
 class FakeKaggleClient:
     """Duck-typed stand-in for backend KaggleClient; records every call."""
 
-    def __init__(self, statuses=("COMPLETE",), failure=None, output_files=None, on_status=None):
+    def __init__(self, statuses=("COMPLETE",), failure=None, output_files=None, on_status=None, dataset_statuses=("ready",)):
         self.statuses = list(statuses)
         self.failure = failure
         self.output_files = dict(output_files or {})
         self.on_status = on_status
+        self.dataset_statuses = list(dataset_statuses)
+        self.dataset_status_calls: list[str] = []
         self.datasets: list[tuple[str, Path]] = []
         self.kernels: list[Path] = []
         self.status_calls: list[str] = []
@@ -89,6 +91,11 @@ class FakeKaggleClient:
                 name for name in self.bundle_members if name.startswith("images/")
             )
         return f"alice/{slug}"
+
+    def dataset_status(self, dataset_ref: str) -> str:
+        self.dataset_status_calls.append(dataset_ref)
+        index = len(self.dataset_status_calls) - 1
+        return self.dataset_statuses[min(index, len(self.dataset_statuses) - 1)]
 
     def push_kernel(self, kernel_dir) -> str:
         folder = Path(kernel_dir)
@@ -427,3 +434,38 @@ def test_run_slug_is_kaggle_safe_and_unique():
     assert first != second
     assert len(first) <= 50 and len(second) <= 50
     assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", first)
+
+
+def test_kaggle_waits_for_dataset_ready_before_pushing(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.setattr("worker.main.DATASET_READY_POLL_SECONDS", 0.0)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(
+        statuses=["COMPLETE"],
+        dataset_statuses=["processing", "ready"],
+        output_files={"result_manifest.json": json.dumps(_manifest())},
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    expected_ref = "alice/" + dataset_slug(run["id"])
+    assert fake.dataset_status_calls == [expected_ref, expected_ref]
+    assert fake.kernels  # pushed only after the dataset was ready
+
+
+def test_kaggle_dataset_processing_error_fails_clearly(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.setattr("worker.main.DATASET_READY_POLL_SECONDS", 0.0)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(statuses=["COMPLETE"], dataset_statuses=["error"])
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    assert json.loads(stored["error_json"])["code"] == "KAGGLE_DATASET_ERROR"
+    assert fake.kernels == []
