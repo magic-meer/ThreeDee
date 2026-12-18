@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,9 @@ REMOTE_DIR = REPO_ROOT / "kaggle" / "remote"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 KERNEL_METADATA_FILE = "kernel-metadata.json"
 RESULT_MANIFEST_FILE = "result_manifest.json"
+BUNDLE_ARCHIVE_FILE = "bundle.zip"
+# Fixed zip metadata so identical captures produce identical archives.
+ARCHIVE_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 DEFAULT_POLL_SECONDS = 60.0
 COPY_CHUNK = 1024 * 1024
 SLUG_LIMIT = 50
@@ -98,11 +102,35 @@ def kaggle_config(run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _archive_member(name: str) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name, date_time=ARCHIVE_TIMESTAMP)
+    info.create_system = 3
+    info.external_attr = 0o644 << 16
+    info.compress_type = zipfile.ZIP_STORED
+    return info
+
+
+def _safe_member_name(name: str) -> str:
+    parts = Path(name).parts
+    if Path(name).is_absolute() or any(part in ("", ".", "..") for part in parts):
+        raise KaggleRunError("KAGGLE_INVALID_BUNDLE", f"unsafe archive member name: {name!r}")
+    return name
+
+
 def build_bundle(dataset_path: str | Path, config: dict[str, Any], bundle_dir: Path) -> int:
-    """Copy the capture images into ``bundle_dir/images`` and write config.json."""
+    """Write ``bundle_dir/bundle.zip`` with config.json and images/*.
+
+    A single archive is uploaded as one plain file: the Kaggle client skips
+    folders unless it is in dir-mode. Members are regular files only, in a
+    fixed order with fixed metadata, so the same capture gives the same zip.
+    """
     source = Path(dataset_path)
     images = (
-        sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
+        sorted(
+            p
+            for p in source.iterdir()
+            if p.is_file() and not p.is_symlink() and p.suffix.lower() in IMAGE_SUFFIXES
+        )
         if source.is_dir()
         else []
     )
@@ -110,11 +138,19 @@ def build_bundle(dataset_path: str | Path, config: dict[str, Any], bundle_dir: P
         raise KaggleRunError(
             "KAGGLE_DATASET_EMPTY", f"no .jpg/.jpeg/.png images found in {source}"
         )
-    images_dir = bundle_dir / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
-    for image in images:
-        shutil.copy2(image, images_dir / image.name)
-    _write_json(bundle_dir / "config.json", config)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = bundle_dir / BUNDLE_ARCHIVE_FILE
+    tmp = archive_path.with_name(archive_path.name + ".tmp")
+    with zipfile.ZipFile(tmp, "w") as archive:
+        archive.writestr(
+            _archive_member(_safe_member_name("config.json")),
+            json.dumps(config, indent=2) + "\n",
+        )
+        for image in images:
+            member = _safe_member_name(f"images/{image.name}")
+            with image.open("rb") as src, archive.open(_archive_member(member), "w") as dst:
+                shutil.copyfileobj(src, dst)
+    os.replace(tmp, archive_path)
     return len(images)
 
 

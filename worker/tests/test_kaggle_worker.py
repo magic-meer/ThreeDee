@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -12,7 +13,7 @@ import pytest
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
 from worker.executor import JobExecutor
-from worker.kaggle_runner import run_slug
+from worker.kaggle_runner import build_bundle, run_slug
 from worker.main import Worker
 from worker.queue import JobQueue
 
@@ -70,16 +71,23 @@ class FakeKaggleClient:
         self.datasets: list[tuple[str, Path]] = []
         self.kernels: list[Path] = []
         self.status_calls: list[str] = []
+        self.bundle_members: list[str] = []
         self.bundle_config: dict | None = None
-        self.bundle_images: list[str] | None = None
+        self.bundle_images: list[str] = []
         self.kernel_metadata: dict | None = None
         self.download_dir: Path | None = None
 
     def ensure_dataset(self, slug: str, files_dir) -> str:
         folder = Path(files_dir)
         self.datasets.append((slug, folder))
-        self.bundle_config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
-        self.bundle_images = sorted(p.name for p in (folder / "images").iterdir())
+        # The upload folder is plain files only: one archive, no folder tree.
+        assert sorted(p.name for p in folder.iterdir()) == ["bundle.zip"]
+        with zipfile.ZipFile(folder / "bundle.zip") as archive:
+            self.bundle_members = archive.namelist()
+            self.bundle_config = json.loads(archive.read("config.json"))
+            self.bundle_images = sorted(
+                name for name in self.bundle_members if name.startswith("images/")
+            )
         return f"alice/{slug}"
 
     def push_kernel(self, kernel_dir) -> str:
@@ -202,8 +210,8 @@ def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
     assert stored["worker_id"] is None
     assert stored["finished_at"] is not None
 
-    # The uploaded dataset is the capture images plus the driver config.
-    assert fake.bundle_images == ["frame_0001.jpg", "frame_0002.png"]
+    # The uploaded dataset is one archive: capture images plus the driver config.
+    assert fake.bundle_images == ["images/frame_0001.jpg", "images/frame_0002.png"]
     assert fake.bundle_config == {
         "method": "nerfacto",
         "iterations": 100,
@@ -391,6 +399,26 @@ def test_local_run_reports_training_then_evaluating_then_completed(db_url, tmp_p
     stored = queue.get_run(run["id"])
     assert stored["status"] == "COMPLETED"
     assert json.loads(stored["progress_json"])["stage"] == "completed"
+
+
+def test_build_bundle_is_one_deterministic_archive(tmp_path):
+    capture = _capture_dir(tmp_path)
+    bundle_dir = tmp_path / "bundle"
+    count = build_bundle(capture, {"method": "nerfacto", "iterations": 100}, bundle_dir)
+
+    assert count == 2
+    assert sorted(p.name for p in bundle_dir.iterdir()) == ["bundle.zip"]
+    with zipfile.ZipFile(bundle_dir / "bundle.zip") as archive:
+        assert archive.namelist() == [
+            "config.json",
+            "images/frame_0001.jpg",
+            "images/frame_0002.png",
+        ]
+        assert json.loads(archive.read("config.json")) == {"method": "nerfacto", "iterations": 100}
+
+    second = tmp_path / "bundle-again"
+    build_bundle(capture, {"method": "nerfacto", "iterations": 100}, second)
+    assert (second / "bundle.zip").read_bytes() == (bundle_dir / "bundle.zip").read_bytes()
 
 
 def test_run_slug_is_kaggle_safe_and_unique():

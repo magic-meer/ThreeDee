@@ -11,21 +11,30 @@ unverified until it runs in a real Kaggle kernel.
 
 ## Input dataset
 
-The dataset is mounted read-only at `/kaggle/input/<dataset-slug>/`:
+The dataset is mounted read-only at `/kaggle/input/<dataset-slug>/` in either
+layout:
 
 ```
 <dataset-slug>/
+├── bundle.zip          # preferred: config.json + images/* inside
+└── dataset-metadata.json
+
+<dataset-slug>/         # plain layout, still accepted
 ├── config.json
 └── images/
     ├── frame_0001.jpg
     └── ...
 ```
 
+`bundle.zip` is the layout the worker uploads: the Kaggle client skips folders
+in a dataset upload unless it is in dir-mode, so the capture is packaged as one
+archive file. The driver extracts it into a writable working directory, rejecting
+absolute paths, `..` members, symlinks and archives over 20 GiB / 20,000 members.
 `images/` accepts `.jpg`, `.jpeg`, `.png`. The slug is not known at write time:
 the driver scans `/kaggle/input/*/` for the single directory containing
-`config.json` and fails clearly if there are zero or more than one match (so
-mount only the capture dataset, or give the other datasets no root
-`config.json`).
+`config.json` or `bundle.zip` and fails clearly if there are zero or more than
+one match (so mount only the capture dataset, or give the other datasets
+neither file).
 
 `config.json` (exact schema; extra keys are ignored):
 
@@ -51,7 +60,8 @@ Example:
 
 ## What the driver does
 
-1. Discover the dataset directory and validate `config.json`.
+1. Discover the dataset directory, extract `bundle.zip` when present, and
+   validate `config.json`.
 2. Clone `https://github.com/magic-meer/ThreeDee.git` to
    `/kaggle/working/ThreeDee` (`git pull --ff-only` if already present), with
    `subprocess` argument lists and `shell=False`.
@@ -103,7 +113,8 @@ official `kaggle` package with `KAGGLE_USERNAME` / `KAGGLE_KEY` from the
 environment; the driver never sees the credentials):
 
 1. `ensure_dataset(slug, files_dir)` writes `dataset-metadata.json` and uploads
-   the capture folder (images + `config.json`) as a private Kaggle dataset.
+   the folder containing `bundle.zip` (config.json + images inside) as a private
+   Kaggle dataset.
 2. Fill `kernel-metadata.json` from `kernel-metadata.template.json`: `id`
    (`<username>/<kernel-slug>`), `title`, and `dataset_sources`
    (`<username>/<dataset-slug>`). `code_file` stays `driver.py`.

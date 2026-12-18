@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Static Kaggle driver: reconstruct a captured scene inside a pushed kernel.
 
-Input (mounted read-only): /kaggle/input/<dataset-slug>/
+Input (mounted read-only): /kaggle/input/<dataset-slug>/ in either layout:
+    bundle.zip   containing config.json and images/*.{jpg,png} (preferred)
+    or the plain tree:
     images/*.{jpg,png}
     config.json  {"method": "splatfacto"|"nerfacto", "iterations": int,
                   "stride": int, "max_side": int, "smoke_stride": int}
@@ -26,9 +28,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_URL = "https://github.com/magic-meer/ThreeDee.git"
@@ -38,6 +41,10 @@ REEXEC_ENV = "THREEDEE_REMOTE_REEXEC"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
 CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
+BUNDLE_ARCHIVE = "bundle.zip"
+MAX_BUNDLE_BYTES = 20 * 1024**3
+MAX_BUNDLE_MEMBERS = 20_000
+COPY_CHUNK = 1024 * 1024
 
 
 class RemoteError(RuntimeError):
@@ -75,18 +82,70 @@ def write_json_atomic(path: Path, payload: Any) -> None:
 # Input discovery / config
 # ---------------------------------------------------------------------------
 def discover_dataset_dir(input_dir: Path) -> Path:
-    """The single mounted dataset under input_dir that contains config.json."""
+    """The single mounted dataset under input_dir holding config.json or bundle.zip."""
     root = Path(input_dir)
     if not root.is_dir():
         raise RemoteError(f"Kaggle input directory not found: {root}")
-    matches = sorted(child for child in root.iterdir() if child.is_dir() and (child / "config.json").is_file())
+    matches = sorted(
+        child
+        for child in root.iterdir()
+        if child.is_dir() and ((child / "config.json").is_file() or (child / BUNDLE_ARCHIVE).is_file())
+    )
     if len(matches) != 1:
         names = ", ".join(child.name for child in matches) or "none"
         raise RemoteError(
-            f"expected exactly one dataset under {root} containing config.json, "
+            f"expected exactly one dataset under {root} containing config.json or {BUNDLE_ARCHIVE}, "
             f"found {len(matches)} ({names}); mount only the capture dataset"
         )
     return matches[0]
+
+
+def extract_bundle(bundle_path: Path, destination: Path) -> Path:
+    """Extract bundle.zip into destination, rejecting anything that escapes it."""
+    bundle = Path(bundle_path)
+    destination = Path(destination)
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
+    try:
+        archive = zipfile.ZipFile(bundle)
+    except zipfile.BadZipFile as exc:
+        raise RemoteError(f"{bundle} is not a valid zip archive: {exc}") from exc
+    with archive:
+        members = archive.infolist()
+        if len(members) > MAX_BUNDLE_MEMBERS:
+            raise RemoteError(
+                f"{bundle} has {len(members)} members, more than the {MAX_BUNDLE_MEMBERS} allowed"
+            )
+        total = 0
+        for info in members:
+            name = info.filename
+            relative = PurePosixPath(name)
+            if (
+                not name
+                or relative.is_absolute()
+                or ".." in relative.parts
+                or ((info.external_attr >> 16) & 0o170000) == 0o120000
+            ):
+                raise RemoteError(f"{bundle} contains an unsafe member: {name!r}")
+            if info.is_dir():
+                continue
+            if total + info.file_size > MAX_BUNDLE_BYTES:
+                raise RemoteError(
+                    f"{bundle} exceeds the {MAX_BUNDLE_BYTES // (1024 * 1024)} MiB input limit"
+                )
+            target = destination.joinpath(*relative.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with archive.open(info) as src, target.open("wb") as dst:
+                while chunk := src.read(COPY_CHUNK):
+                    total += len(chunk)
+                    if total > MAX_BUNDLE_BYTES:
+                        raise RemoteError(
+                            f"{bundle} exceeds the {MAX_BUNDLE_BYTES // (1024 * 1024)} MiB input limit"
+                        )
+                    dst.write(chunk)
+    log(f"bundle extracted: {bundle} -> {destination} ({total} bytes)")
+    return destination
 
 
 def load_config(dataset_dir: Path) -> dict[str, Any]:
@@ -575,6 +634,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         dataset_dir = discover_dataset_dir(input_dir)
         log(f"dataset: {dataset_dir}")
+        bundle_path = dataset_dir / BUNDLE_ARCHIVE
+        if bundle_path.is_file():
+            dataset_dir = extract_bundle(bundle_path, work_dir / "input")
         config = load_config(dataset_dir)
         log(
             f"config: method={config['method']} iterations={config['iterations']} "
