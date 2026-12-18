@@ -75,15 +75,21 @@ class FakeKaggleApi:
 
 def test_configured_absent(monkeypatch):
     monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "true")
-    assert kaggle.kaggle_configured() == (False, ["KAGGLE_USERNAME", "KAGGLE_KEY"])
+    assert kaggle.kaggle_configured() == (False, ["KAGGLE_USERNAME", "KAGGLE_API_TOKEN"])
 
 
 def test_configured_partial(monkeypatch):
     monkeypatch.setenv("KAGGLE_USERNAME", "alice")
-    assert kaggle.kaggle_configured() == (False, ["KAGGLE_KEY"])
+    assert kaggle.kaggle_configured() == (False, ["KAGGLE_API_TOKEN"])
 
 
-def test_configured_true(monkeypatch):
+def test_configured_true_with_access_token(monkeypatch):
+    monkeypatch.setenv("KAGGLE_USERNAME", "alice")
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "KGAT_" + "0" * 32)
+    assert kaggle.kaggle_configured() == (True, [])
+
+
+def test_configured_true_with_legacy_key(monkeypatch):
     monkeypatch.setenv("KAGGLE_USERNAME", "alice")
     monkeypatch.setenv("KAGGLE_KEY", "secret")
     assert kaggle.kaggle_configured() == (True, [])
@@ -215,7 +221,7 @@ def test_endpoint_reports_missing_configuration(client):
     assert response.json() == {
         "enabled": False,
         "configured": False,
-        "missing": ["KAGGLE_USERNAME", "KAGGLE_KEY"],
+        "missing": ["KAGGLE_USERNAME", "KAGGLE_API_TOKEN"],
         "kernel_slug_prefix": "threedee-remote",
     }
 

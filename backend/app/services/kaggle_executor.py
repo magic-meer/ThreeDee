@@ -1,8 +1,10 @@
 """Kaggle remote-execution driver.
 
 Credentials come from the environment only and are never read into this module:
-the official ``kaggle`` package authenticates itself from ``KAGGLE_USERNAME`` /
-``KAGGLE_KEY``. The package is imported lazily so the backend runs without it.
+the official ``kaggle`` package authenticates itself from ``KAGGLE_USERNAME``
+plus ``KAGGLE_API_TOKEN`` (a KGAT_ access token - the current Kaggle scheme) or
+the legacy ``KAGGLE_KEY``. The package is imported lazily so the backend runs
+without it.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 KAGGLE_USERNAME_ENV = "KAGGLE_USERNAME"
+KAGGLE_API_TOKEN_ENV = "KAGGLE_API_TOKEN"
 KAGGLE_KEY_ENV = "KAGGLE_KEY"
 KAGGLE_EXECUTION_ENABLED_ENV = "KAGGLE_EXECUTION_ENABLED"
 KAGGLE_KERNEL_SLUG_PREFIX_ENV = "KAGGLE_KERNEL_SLUG_PREFIX"
@@ -69,7 +72,10 @@ def kaggle_execution_enabled() -> bool:
 
 def kaggle_configured() -> tuple[bool, list[str]]:
     """Return (configured, missing variable names); never returns the token."""
-    missing = [name for name in (KAGGLE_USERNAME_ENV, KAGGLE_KEY_ENV) if not _env(name)]
+    missing = [KAGGLE_USERNAME_ENV] if not _env(KAGGLE_USERNAME_ENV) else []
+    # KGAT_ access tokens must be KAGGLE_API_TOKEN; KAGGLE_KEY is the legacy 32-hex key.
+    if not (_env(KAGGLE_API_TOKEN_ENV) or _env(KAGGLE_KEY_ENV)):
+        missing.append(KAGGLE_API_TOKEN_ENV)
     return (not missing, missing)
 
 
@@ -93,6 +99,11 @@ def _write_json_atomic(path: Path, data: dict) -> None:
     except BaseException:
         Path(tmp_name).unlink(missing_ok=True)
         raise
+
+
+def _is_unauthorized(exc: BaseException) -> bool:
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None) == 401
 
 
 class KaggleClient:
@@ -136,10 +147,19 @@ class KaggleClient:
         api = self._client()
         try:
             api.dataset_create_version(folder=str(folder), version_notes="threedee remote")
-        except Exception:
+        except Exception as first:
             # First upload: the dataset does not exist on Kaggle yet. If the
             # create also fails, that error surfaces instead of being hidden.
-            api.dataset_create_new(folder=str(folder), public=False)
+            try:
+                api.dataset_create_new(folder=str(folder), public=False)
+            except Exception as second:
+                if _is_unauthorized(second) or _is_unauthorized(first):
+                    raise KaggleConfigError(
+                        "Kaggle rejected the credentials (401 Unauthorized) while uploading the "
+                        f"dataset. A KGAT_ access token must be in {KAGGLE_API_TOKEN_ENV} (not "
+                        f"{KAGGLE_KEY_ENV}, which is only for legacy 32-hex API keys)."
+                    ) from second
+                raise
         return ref
 
     def push_kernel(self, kernel_dir: str | Path) -> str:
