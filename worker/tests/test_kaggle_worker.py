@@ -108,6 +108,22 @@ class FakeKaggleClient:
         return sorted(str(p) for p in target.rglob("*") if p.is_file())
 
 
+class RecordingQueue(JobQueue):
+    """JobQueue that records every progress payload the worker writes."""
+
+    def __init__(self, worker_id: str | None = None) -> None:
+        super().__init__(worker_id)
+        self.progress: list[dict] = []
+
+    def heartbeat(self, job_id: str, progress: dict | None = None) -> bool:
+        if progress is not None:
+            self.progress.append(progress)
+        return super().heartbeat(job_id, progress)
+
+    def stages(self) -> list[str]:
+        return [str(item["stage"]) for item in self.progress if item.get("stage")]
+
+
 def _seed_dataset(storage_path: Path) -> tuple[str, str]:
     session = get_session()
     try:
@@ -227,8 +243,37 @@ def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
     assert progress["metrics"]["psnr"]["value"] == 19.32
 
 
+def test_kaggle_progress_reports_real_stages_in_order(db_url, kaggle_env, tmp_path):
+    queue = RecordingQueue("worker-kaggle")
+    _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(
+        statuses=["QUEUED", "RUNNING", "COMPLETE"],
+        output_files={"result_manifest.json": json.dumps(_manifest())},
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    assert queue.stages() == [
+        "uploading_bundle",
+        "uploading_dataset",
+        "pushing_kernel",
+        "kernel_queued",
+        "kernel_running",
+        "downloading",
+        "importing",
+        "completed",
+    ]
+    by_stage = {item["stage"]: item for item in queue.progress}
+    assert by_stage["kernel_queued"]["kernel_status"] == "QUEUED"
+    assert by_stage["kernel_running"]["kernel_status"] == "RUNNING"
+    assert by_stage["downloading"]["kernel"].startswith("alice/")
+    # No invented percentage anywhere.
+    assert all("percent" not in item for item in queue.progress)
+
+
 def test_kaggle_error_is_recorded_honestly(db_url, kaggle_env, tmp_path):
-    queue = JobQueue("worker-kaggle")
+    queue = RecordingQueue("worker-kaggle")
     run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
     fake = FakeKaggleClient(statuses=["RUNNING", "ERROR"], failure="CUDA out of memory")
     worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
@@ -241,6 +286,9 @@ def test_kaggle_error_is_recorded_honestly(db_url, kaggle_env, tmp_path):
     assert error["code"] == "KAGGLE_KERNEL_ERROR"
     assert "CUDA out of memory" in error["message"]
     assert fake.status_calls == ["RUNNING", "ERROR"]
+    # The run failed while the kernel was running; no later stage is claimed.
+    assert queue.stages()[-1] == "kernel_running"
+    assert json.loads(stored["progress_json"])["stage"] == "kernel_running"
 
 
 def test_kaggle_cancelling_run_stops_polling(db_url, kaggle_env, tmp_path):
@@ -329,6 +377,20 @@ def test_local_run_still_uses_engine_cli(db_url, tmp_path):
     assert len(executor.commands) == 1
     assert executor.commands[0][-2:] == ["--job", stored["job_spec_path"]]
     assert kaggle_fake.datasets == []
+
+
+def test_local_run_reports_training_then_evaluating_then_completed(db_url, tmp_path):
+    queue = RecordingQueue("worker-local")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {})
+    worker = Worker(queue, FakeExecutor(), poll_interval=0.01, kaggle_client=FakeKaggleClient())
+
+    assert worker.run_once() is True
+
+    # The engine is opaque while it runs; only real boundaries are reported.
+    assert queue.stages() == ["training", "evaluating", "completed"]
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED"
+    assert json.loads(stored["progress_json"])["stage"] == "completed"
 
 
 def test_run_slug_is_kaggle_safe_and_unique():

@@ -8,6 +8,7 @@ import os
 import signal
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
@@ -136,6 +137,7 @@ class Worker:
         self._current_run: dict[str, Any] | None = None
         self._last_heartbeat = 0.0
         self._started_monotonic = 0.0
+        self._last_progress: dict[str, Any] | None = None
 
     def _signal_stop(self, signum=None, frame=None) -> None:
         self._stop = True
@@ -153,11 +155,7 @@ class Worker:
         if now - self._last_heartbeat >= HEARTBEAT_INTERVAL:
             # Factual progress only: active stage plus elapsed time; the engine
             # does not expose step counts through the CLI yet.
-            progress = {
-                "stage": "training",
-                "elapsed_seconds": round(now - self._started_monotonic, 1),
-            }
-            self.queue.heartbeat(self._current_run["id"], progress)
+            self._report(self._current_run, "training", self._started_monotonic)
             self._last_heartbeat = now
         if self._stop:
             return True
@@ -166,6 +164,69 @@ class Worker:
             return True
         return run.get("status") == "CANCELLING"
 
+    def _report(
+        self,
+        run: dict[str, Any],
+        stage: str,
+        started: float | None = None,
+        **extra: Any,
+    ) -> bool:
+        """Persist factual progress: stage, elapsed time and known details.
+
+        Never writes a percentage: the engine does not expose step counts.
+        Returns False when this worker no longer owns the run.
+        """
+        progress: dict[str, Any] = {"stage": stage}
+        if started is not None:
+            progress["elapsed_seconds"] = round(time.monotonic() - started, 1)
+        progress.update(extra)
+        self._last_progress = progress
+        return self.queue.heartbeat(run["id"], progress)
+
+    def _heartbeat_while(
+        self,
+        run: dict[str, Any],
+        stage: str | None,
+        func: Callable[..., Any],
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        """Run a blocking step, refreshing the lease at the heartbeat cadence.
+
+        ``stage`` is reported while the step runs; ``None`` refreshes only the
+        heartbeat timestamp, keeping the last reported stage untouched.
+        """
+        outcome: dict[str, Any] = {}
+
+        def call() -> None:
+            try:
+                outcome["value"] = func(*args, **kwargs)
+            except BaseException as exc:  # re-raised on this thread below
+                outcome["error"] = exc
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        started = time.monotonic()
+        while thread.is_alive():
+            thread.join(timeout=HEARTBEAT_INTERVAL)
+            if thread.is_alive():
+                if stage is None:
+                    self.queue.heartbeat(run["id"])
+                else:
+                    self._report(run, stage, started)
+        if "error" in outcome:
+            raise outcome["error"]
+        return outcome.get("value")
+
+    def _wait(self, run: dict[str, Any], progress: dict[str, Any], seconds: float) -> bool:
+        """Sleep up to ``seconds``, refreshing the lease with the last known progress."""
+        deadline = time.monotonic() + seconds
+        while (remaining := deadline - time.monotonic()) > 0:
+            time.sleep(min(HEARTBEAT_INTERVAL, remaining))
+            if deadline - time.monotonic() > 0 and not self.queue.heartbeat(run["id"], progress):
+                return False
+        return True
+
     def _claim(self) -> dict[str, Any] | None:
         run = self.queue.claim_next()
         if run is None:
@@ -173,6 +234,7 @@ class Worker:
         self._current_run = run
         self._last_heartbeat = time.monotonic()
         self._started_monotonic = self._last_heartbeat
+        self._last_progress = None
         print(f"[worker] claimed run {run['id']} ({run['method']})")
         paths = _run_paths(run)
         run.update(paths)
@@ -233,11 +295,19 @@ class Worker:
             engine_exe = str((ROOT / engine_exe).resolve())
         engine_cmd = [engine_exe, "run", "--job", str(job_spec_path)]
 
-        return self.executor.run_engine(
+        # The engine is opaque until it exits, so report only what is true: the
+        # active stage and elapsed time. _cancel_check refreshes them meanwhile.
+        self._report(run, "training", self._started_monotonic)
+        result = self.executor.run_engine(
             engine_cmd,
             log_path=log_path,
             cancel_check=self._cancel_check,
         )
+        if result.get("returncode") == 0 and not result.get("cancelled"):
+            # The manifest is read and validated next; that is evaluation
+            # reporting, not more training.
+            self._report(run, "evaluating", self._started_monotonic)
+        return result
 
     def _run_kaggle(self, run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
         """Execute the run on Kaggle: dataset -> kernel -> poll -> import output."""
@@ -293,6 +363,7 @@ class Worker:
 
         client = self.kaggle_client or KaggleClient()
         interval = poll_seconds()
+        started = time.monotonic()
 
         with tempfile.TemporaryDirectory(prefix="threedee-kaggle-") as tmp:
             tmp_path = Path(tmp)
@@ -300,9 +371,15 @@ class Worker:
             kernel_dir = tmp_path / "kernel"
             download_dir = tmp_path / "output"
             try:
-                image_count = build_bundle(dataset_path, driver_config, bundle_dir)
+                self._report(run, "uploading_bundle", started)
+                image_count = self._heartbeat_while(
+                    run, "uploading_bundle", build_bundle, dataset_path, driver_config, bundle_dir
+                )
                 log(f"bundle: {image_count} image(s) + config.json from {dataset_path}")
-                dataset_ref = client.ensure_dataset(dataset_slug(run["id"]), bundle_dir)
+                self._report(run, "uploading_dataset", started)
+                dataset_ref = self._heartbeat_while(
+                    run, "uploading_dataset", client.ensure_dataset, dataset_slug(run["id"]), bundle_dir
+                )
                 log(f"dataset uploaded: {dataset_ref}")
                 kernel_ref = build_kernel_dir(
                     kernel_dir,
@@ -311,7 +388,11 @@ class Worker:
                     run_id=run["id"],
                     dataset_ref=dataset_ref,
                 )
-                kernel_ref = client.push_kernel(kernel_dir) or kernel_ref
+                self._report(run, "pushing_kernel", started, kernel=kernel_ref)
+                kernel_ref = (
+                    self._heartbeat_while(run, "pushing_kernel", client.push_kernel, kernel_dir)
+                    or kernel_ref
+                )
                 log(f"kernel pushed: {kernel_ref}")
             except KaggleRunError as exc:
                 return fail(exc.code, str(exc))
@@ -321,8 +402,19 @@ class Worker:
                 log("cancelled while polling; the remote kernel may still be running")
                 return {"returncode": 1, "stdout": "", "stderr": "", "cancelled": True}
 
+            kernel_error = status.get("status") == "ERROR"
+            if not kernel_error:
+                self._report(run, "downloading", started, kernel=kernel_ref)
             try:
-                files = client.download_kernel_output(kernel_ref, download_dir)
+                # On a kernel error the download only salvages the kernel's own
+                # failure manifest: keep the lease warm without claiming a stage.
+                files = self._heartbeat_while(
+                    run,
+                    None if kernel_error else "downloading",
+                    client.download_kernel_output,
+                    kernel_ref,
+                    download_dir,
+                )
                 log(f"downloaded {len(files)} output file(s)")
             except Exception as exc:
                 if status.get("status") == "ERROR":
@@ -365,7 +457,10 @@ class Worker:
                     {"kernel": kernel_ref},
                 )
 
-            copy_output_bundle(download_dir, output_dir, manifest_path)
+            self._report(run, "importing", started, kernel=kernel_ref)
+            self._heartbeat_while(
+                run, "importing", copy_output_bundle, download_dir, output_dir, manifest_path
+            )
             warnings = persist_run_records(run["id"], manifest, output_dir)
             for warning in warnings:
                 log(f"import warning: {warning}")
@@ -395,19 +490,19 @@ class Worker:
                 return {"status": "CANCELLED"}
             status = client.get_kernel_status(kernel_ref)
             name = str(status.get("status") or "")
-            progress = {
-                "stage": "kaggle",
-                "kernel": kernel_ref,
-                "kernel_status": name,
-                "elapsed_seconds": round(time.monotonic() - started, 1),
-            }
-            if not self.queue.heartbeat(run["id"], progress):
+            if name in ("COMPLETE", "ERROR", "CANCELLED"):
+                # Terminal outcomes are reported through the run status; the
+                # last known kernel stage stays in progress.
+                return status
+            stage = "kernel_queued" if name == "QUEUED" else "kernel_running"
+            if not self._report(
+                run, stage, started, kernel=kernel_ref, kernel_status=name
+            ):
                 # Another worker recovered the lease; stop without clobbering it.
                 return {"status": "CANCELLED"}
-            if name in ("COMPLETE", "ERROR", "CANCELLED"):
-                return status
             log(f"kernel {name or 'unknown'}; polling again in {interval:g}s")
-            time.sleep(interval)
+            if not self._wait(run, self._last_progress or {}, interval):
+                return {"status": "CANCELLED"}
 
     def _complete(self, run: dict[str, Any], exec_result: dict[str, Any]) -> None:
         job_id = run["id"]
@@ -435,14 +530,18 @@ class Worker:
         status = _run_status(manifest, exec_result.get("returncode", 1), exec_result.get("cancelled", False))
 
         fields: dict[str, Any] = {"result_manifest_path": manifest_path}
-        if isinstance(manifest, dict):
-            fields["progress_json"] = json.dumps(
-                {
-                    "training_summary": manifest.get("training_summary"),
-                    "metrics": manifest.get("metrics"),
-                    "artifacts": manifest.get("artifacts"),
-                    "warnings": manifest.get("warnings"),
-                }
+        if isinstance(manifest, dict) and status == "COMPLETED":
+            # Terminal stage goes out with the final progress so the UI shows
+            # Completed instead of the last intermediate stage. Failed runs keep
+            # the stage they reached; their outcome comes from the run status.
+            self._report(
+                run,
+                "completed",
+                self._started_monotonic,
+                training_summary=manifest.get("training_summary"),
+                metrics=manifest.get("metrics"),
+                artifacts=manifest.get("artifacts"),
+                warnings=manifest.get("warnings"),
             )
         if exec_result.get("cancelled"):
             fields["error_json"] = json.dumps(
