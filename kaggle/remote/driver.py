@@ -81,21 +81,40 @@ def write_json_atomic(path: Path, payload: Any) -> None:
 # ---------------------------------------------------------------------------
 # Input discovery / config
 # ---------------------------------------------------------------------------
+_MAX_MOUNT_DEPTH = 4
+
+
+def _dataset_candidates(base: Path, depth: int = 0):
+    """Yield mounted dataset dirs holding config.json or bundle.zip (bounded depth)."""
+    if depth > _MAX_MOUNT_DEPTH or not base.is_dir():
+        return
+    for child in sorted(base.iterdir()):
+        if not child.is_dir():
+            continue
+        if (child / "config.json").is_file() or (child / BUNDLE_ARCHIVE).is_file():
+            yield child
+        else:
+            yield from _dataset_candidates(child, depth + 1)
+
+
 def discover_dataset_dir(input_dir: Path) -> Path:
-    """The single mounted dataset under input_dir holding config.json or bundle.zip."""
+    """The single mounted dataset under input_dir holding config.json or bundle.zip.
+
+    Kaggle mounts datasets at different depths depending on the environment
+    (e.g. /kaggle/input/<slug> or /kaggle/input/datasets/<owner>/<slug>), so the
+    search is bounded-depth recursive rather than a single-level listing.
+    """
     root = Path(input_dir)
     if not root.is_dir():
         raise RemoteError(f"Kaggle input directory not found: {root}")
-    matches = sorted(
-        child
-        for child in root.iterdir()
-        if child.is_dir() and ((child / "config.json").is_file() or (child / BUNDLE_ARCHIVE).is_file())
-    )
+    matches = sorted(_dataset_candidates(root))
     if len(matches) != 1:
         names = ", ".join(child.name for child in matches) or "none"
+        mounted = sorted(f"{child.name}/{' '.join(sorted(p.name for p in child.iterdir())[:6])}" for child in root.iterdir()) if root.is_dir() else []
         raise RemoteError(
             f"expected exactly one dataset under {root} containing config.json or {BUNDLE_ARCHIVE}, "
-            f"found {len(matches)} ({names}); mount only the capture dataset"
+            f"found {len(matches)} ({names}); mount only the capture dataset. "
+            f"Actually mounted: {mounted or 'nothing'}"
         )
     return matches[0]
 

@@ -79,6 +79,17 @@ def test_plain_directory_layout_is_still_discovered(tmp_path: Path) -> None:
     assert [path.name for path in driver.dataset_images(discovered)] == ["frame_0001.jpg"]
 
 
+def test_nested_mount_layout_is_discovered(tmp_path: Path) -> None:
+    # Kaggle mounts datasets at /kaggle/input/datasets/<owner>/<slug> in some environments.
+    dataset = tmp_path / "input" / "datasets" / "alice" / "threedee-data"
+    dataset.mkdir(parents=True)
+    (dataset / "bundle.zip").write_bytes(b"placeholder")
+
+    discovered = driver.discover_dataset_dir(tmp_path / "input")
+
+    assert discovered == dataset
+
+
 @pytest.mark.parametrize("member", ["../evil.txt", "/tmp/evil.txt", "images/../../evil.txt"])
 def test_bundle_zip_with_escaping_member_is_rejected(tmp_path: Path, member: str) -> None:
     bundle = _write_zip(tmp_path / "bundle.zip", {member: b"boom"})
