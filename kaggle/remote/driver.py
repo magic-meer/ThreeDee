@@ -700,6 +700,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             raise AssertionError("unreachable after os.execve")
 
+        # The venv's bin/ is not on PATH when we re-exec into its python, so the
+        # runner's preflight would not find ns-train/ns-eval/ns-export.
+        os.environ["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{os.environ.get('PATH', '')}"
         runner = load_runner(repo_dir)
         versions, gpus, preflight_errors = collect_environment(runner)
         context["preflight_errors"] = preflight_errors
