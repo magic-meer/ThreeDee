@@ -38,11 +38,22 @@ assert(
   "COMPLETED marks every stage done",
 );
 
-// A failure while pushing the kernel points at Claimed.
+// Pushing the kernel stays at the Queued rung: once the kernel queues, the
+// ladder must not move backwards.
+let pushed = deriveStages(makeRun({ progress: { stage: "pushing_kernel" } })).findIndex(
+  (stage) => stage.state === "current",
+);
+let queued = deriveStages(makeRun({ progress: { stage: "kernel_queued", kernel_status: "QUEUED" } })).findIndex(
+  (stage) => stage.state === "current",
+);
+assert(pushed === 1, `pushing_kernel shows Queued as current (got ${pushed})`);
+assert(queued >= pushed, `kernel_queued does not move backwards (${pushed} -> ${queued})`);
+
+// A failure while pushing the kernel points at Queued.
 const failed = deriveStages(makeRun({ status: "FAILED", progress: { stage: "pushing_kernel" } })).findIndex(
   (stage) => stage.state === "failed",
 );
-assert(failed === 2, `failed at pushing_kernel shows Claimed failed (got ${failed})`);
+assert(failed === 1, `failed at pushing_kernel shows Queued failed (got ${failed})`);
 
 // The badge next to Cancel must show the real stage, not the claim status.
 assert(

@@ -52,8 +52,10 @@ function progressStageIndex(progress: Record<string, unknown>): number | null {
   const stage = typeof progress.stage === "string" ? progress.stage.toLowerCase() : "";
   if (!stage) return null;
   if (stage.includes("upload")) return 0;
-  if (stage.includes("queue") || stage.includes("wait")) return 1;
-  if (stage.includes("claim") || stage.includes("push")) return 2;
+  // Pushing the kernel is still pre-queue dispatch: mapping it later made the
+  // ladder jump back to Queued once the kernel actually queued.
+  if (stage.includes("queue") || stage.includes("wait") || stage.includes("push")) return 1;
+  if (stage.includes("claim")) return 2;
   if (stage.includes("train")) return 3;
   if (stage.includes("eval")) return 4;
   if (stage.includes("render") || stage.includes("export") || stage.includes("mesh")) return 5;
