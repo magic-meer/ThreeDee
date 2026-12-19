@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import StageLadder from "../components/stage-ladder";
+import type { StageRow, StageState } from "../components/stage-ladder";
 import StatusBadge, { statusClasses } from "../components/status-badge";
 import {
   cancelRun,
@@ -40,13 +42,6 @@ const RUN_STAGES = [
   "Downloading",
   "Completed",
 ] as const;
-
-export type StageState = "done" | "current" | "failed" | "cancelled" | "unknown";
-
-export interface StageRow {
-  name: string;
-  state: StageState;
-}
 
 /** The stage index the worker's progress payload actually names, if any. */
 function progressStageIndex(progress: Record<string, unknown>): number | null {
@@ -156,52 +151,6 @@ export function deriveStages(run: Run): StageRow[] {
     state: index < at ? "done" : index === at ? "current" : "unknown",
   }));
 }
-
-function stageIcon(state: StageState): string {
-  switch (state) {
-    case "done":
-      return "✓";
-    case "current":
-      return "●";
-    case "failed":
-      return "✕";
-    case "cancelled":
-      return "–";
-    case "unknown":
-      return "·";
-  }
-}
-
-function stageText(state: StageState): string {
-  switch (state) {
-    case "done":
-      return "text-green-700";
-    case "current":
-      return "font-semibold text-blue-700";
-    case "failed":
-      return "font-semibold text-red-700";
-    case "cancelled":
-      return "text-gray-600";
-    case "unknown":
-      return "text-gray-400";
-  }
-}
-
-function stageNote(state: StageState): string {
-  switch (state) {
-    case "done":
-      return "";
-    case "current":
-      return "current";
-    case "failed":
-      return "failed here";
-    case "cancelled":
-      return "cancelled here";
-    case "unknown":
-      return "not reported";
-  }
-}
-
 
 export interface MetricRow {
   name: string;
@@ -861,19 +810,7 @@ export default function RunDetail() {
 
       <section className="mt-6 rounded border border-gray-200 p-4">
         <h2 className="mb-3 text-lg font-bold">Progress</h2>
-        <ol className="space-y-1">
-          {stages.map((stage) => (
-            <li key={stage.name} className="flex items-center gap-3 text-sm">
-              <span className={`w-4 text-center font-mono ${stageText(stage.state)}`}>
-                {stageIcon(stage.state)}
-              </span>
-              <span className={stageText(stage.state)}>{stage.name}</span>
-              {stageNote(stage.state) && (
-                <span className="text-xs text-gray-500">{stageNote(stage.state)}</span>
-              )}
-            </li>
-          ))}
-        </ol>
+        <StageLadder stages={stages} />
         <p className="mt-2 text-xs text-gray-500">
           Stages come only from the run status and progress the API reports; stages it does not
           report stay marked as not reported.
