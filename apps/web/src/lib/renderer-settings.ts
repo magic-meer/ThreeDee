@@ -137,3 +137,135 @@ export function sameRendererSettings(a: RendererSettings, b: RendererSettings): 
     a.sphericalHarmonicsDegree === b.sphericalHarmonicsDegree
   );
 }
+
+/* ------------------------------------------------------------------------- */
+/* Shared viewer UI: one look for every floating panel and button, and the    */
+/* camera actions that the on-screen pad, the keyboard and the mouse share.   */
+/* ------------------------------------------------------------------------- */
+
+// Panels are dark and translucent, so they stay readable over both the dark
+// and the light canvas background; every button lives inside a panel.
+export const VIEWER_PANEL =
+  "rounded-lg border border-white/15 bg-gray-900/85 text-gray-100 shadow-lg backdrop-blur";
+
+export const VIEWER_BUTTON = {
+  primary:
+    "rounded-md bg-gray-100 px-2.5 py-1 text-xs font-medium text-gray-900 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50",
+  ghost:
+    "rounded-md border border-white/20 bg-white/10 px-2.5 py-1 text-xs text-gray-100 hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-50",
+  icon: "flex h-7 w-7 items-center justify-center rounded-md border border-white/20 bg-white/10 p-0 text-xs leading-none text-gray-100 hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-50",
+} as const;
+
+export const VIEWER_INPUT =
+  "rounded-md border border-white/20 bg-gray-800 px-2 py-1 text-xs text-gray-100 placeholder:text-gray-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-400";
+
+export const VIEWER_FOCUS_RING =
+  "focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400";
+
+/** One key press worth of orbit, in radians. */
+export const ORBIT_STEP = 0.15;
+/** One key press worth of zoom; distance is divided/multiplied by it. */
+export const ZOOM_FACTOR = 1.15;
+
+export interface Vector3Like {
+  x: number;
+  y: number;
+  z: number;
+  set(x: number, y: number, z: number): void;
+}
+
+export interface Point3Like {
+  x: number;
+  y: number;
+  z: number;
+}
+
+const MIN_POLAR_ANGLE = 0.05;
+
+/** Rotates `position` around `target` on the sphere both renderers orbit on. */
+export function orbitCamera(
+  position: Vector3Like,
+  target: Point3Like,
+  deltaTheta: number,
+  deltaPhi: number,
+): void {
+  const ox = position.x - target.x;
+  const oy = position.y - target.y;
+  const oz = position.z - target.z;
+  const radius = Math.hypot(ox, oy, oz);
+  if (radius < 1e-6) return;
+  const theta = Math.atan2(ox, oz) + deltaTheta;
+  const phi = Math.min(
+    Math.PI - MIN_POLAR_ANGLE,
+    Math.max(MIN_POLAR_ANGLE, Math.acos(Math.min(1, Math.max(-1, oy / radius))) + deltaPhi),
+  );
+  const sinPhi = Math.sin(phi);
+  position.set(
+    target.x + radius * sinPhi * Math.sin(theta),
+    target.y + radius * Math.cos(phi),
+    target.z + radius * sinPhi * Math.cos(theta),
+  );
+}
+
+/** Moves `position` toward/away from `target`; factor < 1 zooms in. */
+export function zoomCamera(position: Vector3Like, target: Point3Like, factor: number): void {
+  position.set(
+    target.x + (position.x - target.x) * factor,
+    target.y + (position.y - target.y) * factor,
+    target.z + (position.z - target.z) * factor,
+  );
+}
+
+/** True for focus targets whose keys belong to the widget, not the camera. */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (!target || typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  return target.closest("input, select, textarea, button, a, [contenteditable='true']") !== null;
+}
+
+export interface ViewerControlActions {
+  orbit(deltaTheta: number, deltaPhi: number): void;
+  zoom(factor: number): void;
+  reset(): void;
+}
+
+/**
+ * Maps one key press onto the camera actions. Returns false (and leaves the
+ * event alone) for keys the viewer does not own, so callers can preventDefault
+ * only for handled keys.
+ */
+export function handleViewerKey(
+  event: { key: string; target: EventTarget | null; preventDefault(): void },
+  actions: ViewerControlActions,
+): boolean {
+  if (isTypingTarget(event.target)) return false;
+  switch (event.key) {
+    case "ArrowLeft":
+      actions.orbit(-ORBIT_STEP, 0);
+      break;
+    case "ArrowRight":
+      actions.orbit(ORBIT_STEP, 0);
+      break;
+    case "ArrowUp":
+      actions.orbit(0, -ORBIT_STEP);
+      break;
+    case "ArrowDown":
+      actions.orbit(0, ORBIT_STEP);
+      break;
+    case "+":
+    case "=":
+      actions.zoom(1 / ZOOM_FACTOR);
+      break;
+    case "-":
+    case "_":
+      actions.zoom(ZOOM_FACTOR);
+      break;
+    case "r":
+    case "R":
+      actions.reset();
+      break;
+    default:
+      return false;
+  }
+  event.preventDefault();
+  return true;
+}

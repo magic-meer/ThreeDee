@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { LogLevel, SceneFormat, Viewer } from "@mkkellogg/gaussian-splats-3d";
 import type { ViewerCamera, ViewerControls } from "@mkkellogg/gaussian-splats-3d";
 import type { SplatCloud } from "../lib/ply";
 import {
   DEFAULT_RENDERER_SETTINGS,
+  ORBIT_STEP,
   RENDERER_SETTINGS_STORAGE_KEY,
   RENDERER_SETTING_RANGES,
   SPHERICAL_HARMONICS_DEGREES,
+  VIEWER_BUTTON,
+  VIEWER_FOCUS_RING,
+  VIEWER_INPUT,
+  VIEWER_PANEL,
+  ZOOM_FACTOR,
+  handleViewerKey,
+  orbitCamera,
   parseRendererSettings,
   sameRendererSettings,
   serializeRendererSettings,
   shaderSafeKernel2DSize,
+  zoomCamera,
 } from "../lib/renderer-settings";
 import type { RendererSettings } from "../lib/renderer-settings";
 
@@ -162,8 +172,8 @@ function RangeRow(props: {
   return (
     <label className="block">
       <span className="flex items-center justify-between gap-2">
-        <span className="font-medium">{label}</span>
-        <span className="font-mono text-gray-600">{display}</span>
+        <span className="font-medium text-gray-200">{label}</span>
+        <span className="font-mono text-gray-400">{display}</span>
       </span>
       <input
         type="range"
@@ -172,9 +182,9 @@ function RangeRow(props: {
         step={step}
         value={value}
         onChange={(event) => onChange(Number(event.target.value))}
-        className="mt-1 w-full"
+        className="mt-1 w-full accent-blue-400"
       />
-      {note && <span className="block text-[11px] leading-tight text-gray-500">{note}</span>}
+      {note && <span className="block text-[11px] leading-tight text-gray-400">{note}</span>}
     </label>
   );
 }
@@ -193,7 +203,7 @@ function CopyButton({ text }: { text: string }) {
           () => undefined,
         );
       }}
-      className="rounded border border-gray-300 px-1.5 py-0.5 hover:bg-gray-100"
+      className={VIEWER_BUTTON.ghost}
     >
       {copied ? "Copied" : "Copy JSON"}
     </button>
@@ -203,6 +213,8 @@ function CopyButton({ text }: { text: string }) {
 export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatCloud }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const resetRef = useRef<() => void>(() => {});
+  const orbitRef = useRef<(deltaTheta: number, deltaPhi: number) => void>(() => {});
+  const zoomRef = useRef<(factor: number) => void>(() => {});
   // Set only while a loaded viewer can draw synchronously; cleared on dispose.
   const captureRef = useRef<(backgroundColor: string) => ViewCapture | null>(() => null);
   // Disposal is async; in StrictMode the next viewer must not be created until
@@ -248,6 +260,8 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
     setError(null);
     setProgress(null);
     resetRef.current = () => {};
+    orbitRef.current = () => {};
+    zoomRef.current = () => {};
     captureRef.current = () => null;
     setCaptureReady(false);
 
@@ -302,6 +316,19 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
         active.camera.position.set(...frame.position);
         active.controls?.target.set(...frame.target);
         active.controls?.update();
+      };
+      // The pad and keyboard drive the same camera + orbit target as the mouse.
+      orbitRef.current = (deltaTheta, deltaPhi) => {
+        const controls = active.controls;
+        if (!controls) return;
+        orbitCamera(active.camera.position, controls.target, deltaTheta, deltaPhi);
+        controls.update();
+      };
+      zoomRef.current = (factor) => {
+        const controls = active.controls;
+        if (!controls) return;
+        zoomCamera(active.camera.position, controls.target, factor);
+        controls.update();
       };
 
       setProgress({ fraction: 0, message: "Loading splats…" });
@@ -365,6 +392,8 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
     return () => {
       disposed = true;
       resetRef.current = () => {};
+      orbitRef.current = () => {};
+      zoomRef.current = () => {};
       captureRef.current = () => null;
       setCaptureReady(false);
       const current = viewer;
@@ -388,23 +417,39 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
     setCaptures((current) => [capture, ...current].slice(0, MAX_CAPTURES));
   }
 
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    handleViewerKey(event, {
+      orbit: (deltaTheta, deltaPhi) => orbitRef.current(deltaTheta, deltaPhi),
+      zoom: (factor) => zoomRef.current(factor),
+      reset: () => resetRef.current(),
+    });
+  }
+
   return (
     <div
       ref={mountRef}
-      className="absolute inset-0 overflow-hidden"
+      tabIndex={0}
+      aria-label="3D viewport: arrow keys orbit, plus and minus zoom, R resets. Drag to orbit, scroll to zoom."
+      onKeyDown={handleKeyDown}
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest("button, input, select, textarea, a")) return;
+        event.currentTarget.focus({ preventScroll: true });
+      }}
+      className={`absolute inset-0 overflow-hidden ${VIEWER_FOCUS_RING} focus-visible:ring-inset`}
       style={{ backgroundColor: BACKGROUNDS[background] }}
     >
       {rebuilding && !error && (
-        <div className="absolute left-2 top-2 z-10 flex items-center gap-2 rounded bg-black/60 px-2 py-1 text-xs text-white backdrop-blur">
+        <div className={`${VIEWER_PANEL} absolute left-2 top-2 z-10 flex items-center gap-2 px-2 py-1 text-xs`}>
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-300" />
           Re-rendering…
         </div>
       )}
       {progress && (
-        <div className="absolute inset-x-0 bottom-0 z-10 bg-black/40 p-2 text-xs text-white backdrop-blur">
+        <div className={`${VIEWER_PANEL} absolute inset-x-0 bottom-0 z-10 rounded-none p-2 text-xs`}>
           <p>{progress.message}</p>
           <div className="mt-1 h-1 w-full overflow-hidden rounded bg-white/30">
-            <div className="h-full bg-white" style={{ width: `${Math.round(progress.fraction * 100)}%` }} />
+            <div className="h-full bg-blue-400" style={{ width: `${Math.round(progress.fraction * 100)}%` }} />
           </div>
         </div>
       )}
@@ -418,25 +463,21 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
       ) : (
         <>
           <div className="absolute right-2 top-2 z-10 flex gap-2">
-            <button
-              type="button"
-              onClick={() => resetRef.current()}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs text-gray-900 backdrop-blur hover:bg-white"
-            >
+            <button type="button" onClick={() => resetRef.current()} className={VIEWER_BUTTON.ghost}>
               Reset view
             </button>
             <button
               type="button"
               onClick={captureCurrentView}
               disabled={!captureReady || rebuilding}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs text-gray-900 backdrop-blur hover:bg-white disabled:opacity-50"
+              className={VIEWER_BUTTON.primary}
             >
               Capture view
             </button>
             <button
               type="button"
               onClick={() => setBackground((current) => (current === "dark" ? "light" : "dark"))}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs text-gray-900 backdrop-blur hover:bg-white"
+              className={VIEWER_BUTTON.ghost}
             >
               {background === "dark" ? "Light background" : "Dark background"}
             </button>
@@ -446,12 +487,12 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
               type="button"
               aria-expanded={panelOpen}
               onClick={() => setPanelOpen((open) => !open)}
-              className="w-full rounded border border-gray-300 bg-white/90 px-2 py-1 text-left text-gray-900 backdrop-blur hover:bg-white"
+              className={`${VIEWER_BUTTON.ghost} w-full text-left`}
             >
               {panelOpen ? "▾ Renderer settings" : "▸ Renderer settings"}
             </button>
             {panelOpen && (
-              <div className="mt-1 max-h-[45vh] space-y-2 overflow-y-auto rounded border border-gray-300 bg-white/95 p-2 text-gray-900 shadow">
+              <div className={`${VIEWER_PANEL} mt-1 max-h-[45vh] space-y-2 overflow-y-auto p-2 text-xs`}>
                 <RangeRow
                   label="focalAdjustment"
                   display={settings.focalAdjustment.toFixed(1)}
@@ -469,11 +510,12 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
                   onChange={(value) => updateSetting("splatAlphaRemovalThreshold", value)}
                 />
                 <label className="flex items-center justify-between gap-2">
-                  <span className="font-medium">antialiased</span>
+                  <span className="font-medium text-gray-200">antialiased</span>
                   <input
                     type="checkbox"
                     checked={settings.antialiased}
                     onChange={(event) => updateSetting("antialiased", event.target.checked)}
+                    className="accent-blue-400"
                   />
                 </label>
                 <RangeRow
@@ -493,13 +535,13 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
                   onChange={(value) => updateSetting("maxScreenSpaceSplatSize", value)}
                 />
                 <label className="block">
-                  <span className="font-medium">sphericalHarmonicsDegree</span>
+                  <span className="font-medium text-gray-200">sphericalHarmonicsDegree</span>
                   <select
                     value={settings.sphericalHarmonicsDegree}
                     onChange={(event) =>
                       updateSetting("sphericalHarmonicsDegree", Number(event.target.value))
                     }
-                    className="mt-1 w-full rounded border border-gray-300 px-1 py-0.5"
+                    className={`${VIEWER_INPUT} mt-1 w-full`}
                   >
                     {SPHERICAL_HARMONICS_DEGREES.map((degree) => (
                       <option key={degree} value={degree}>
@@ -508,7 +550,7 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
                       </option>
                     ))}
                   </select>
-                  <span className="block text-[11px] leading-tight text-gray-500">
+                  <span className="block text-[11px] leading-tight text-gray-400">
                     Our PLY export contains f_rest SH data; higher degrees use more of it and cost
                     more per splat.
                   </span>
@@ -516,7 +558,7 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
                 <button
                   type="button"
                   onClick={() => setSettings(DEFAULT_RENDERER_SETTINGS)}
-                  className="w-full rounded border border-gray-300 px-2 py-1 hover:bg-gray-100"
+                  className={`${VIEWER_BUTTON.ghost} w-full`}
                 >
                   Reset defaults
                 </button>
@@ -528,21 +570,21 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
               type="button"
               aria-expanded={capturesOpen}
               onClick={() => setCapturesOpen((open) => !open)}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-gray-900 backdrop-blur hover:bg-white"
+              className={VIEWER_BUTTON.ghost}
             >
               {capturesOpen ? "▾" : "▸"} Captured views ({captures.length}/{MAX_CAPTURES})
             </button>
             {capturesOpen && (
-              <section className="mt-1 max-h-[45vh] overflow-y-auto rounded border border-gray-300 bg-white/95 p-2 text-gray-900 shadow">
-                <h2 className="mb-1 text-sm font-semibold">Captured views (last {MAX_CAPTURES})</h2>
-                <p className="mb-2 text-gray-500">
+              <section className={`${VIEWER_PANEL} mt-1 max-h-[45vh] overflow-y-auto p-2 text-xs`}>
+                <h2 className="mb-1 text-xs font-semibold">Captured views (last {MAX_CAPTURES})</h2>
+                <p className="mb-2 text-gray-400">
                   Each capture is drawn by the WebGL splat renderer from the loaded artifact at the
                   current camera pose, so it is a real novel view of the same Gaussians. Unobserved
                   sides of the object may be extrapolated poorly. Poses are in viewer space
                   (three.js, Y-up) and are not verified against the model&apos;s training frame.
                 </p>
                 {captures.length === 0 ? (
-                  <p className="text-gray-600">
+                  <p className="text-gray-400">
                     No captures yet. Orbit to a novel view, then press &ldquo;Capture view&rdquo;.
                   </p>
                 ) : (
@@ -550,34 +592,34 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
                     {captures.map((capture, index) => (
                       <li
                         key={capture.id}
-                        className="flex items-start gap-2 rounded border border-gray-200 p-2"
+                        className="flex items-start gap-2 rounded-md border border-white/10 p-2"
                       >
                         <img
                           src={capture.dataUrl}
                           alt={`Captured view ${capture.filename}`}
-                          className={`shrink-0 rounded border border-gray-300 ${index === 0 ? "w-56" : "w-24"}`}
+                          className={`shrink-0 rounded border border-white/20 ${index === 0 ? "w-56" : "w-24"}`}
                         />
                         <div className="min-w-0 flex-1">
                           <p className="truncate font-mono">{capture.filename}</p>
-                          <p className="font-mono text-[11px] text-gray-600">
+                          <p className="font-mono text-[11px] text-gray-400">
                             pos [{formatVector(capture.pose.camera_position)}] · look-at [
                             {formatVector(capture.pose.look_at)}] · fov{" "}
                             {capture.pose.fov === null ? "n/a (orthographic)" : `${capture.pose.fov}°`}
                           </p>
-                          <p className="text-[11px] text-gray-500">
+                          <p className="text-[11px] text-gray-400">
                             viewer-space pose · {capture.pose.render_width}×
                             {capture.pose.render_height}
                           </p>
                           <a
                             href={capture.dataUrl}
                             download={capture.filename}
-                            className="mt-1 inline-block underline"
+                            className="mt-1 inline-block text-blue-300 underline hover:text-blue-200"
                           >
                             Download PNG
                           </a>
                           <details className="mt-1">
                             <summary className="cursor-pointer">Pose JSON</summary>
-                            <pre className="mt-1 max-h-40 overflow-auto rounded bg-gray-50 p-1">
+                            <pre className="mt-1 max-h-40 overflow-auto rounded bg-black/40 p-1 text-gray-200">
                               {capture.poseJson}
                             </pre>
                             <CopyButton text={capture.poseJson} />
@@ -590,6 +632,89 @@ export default function SplatViewer({ blob, cloud }: { blob: Blob; cloud: SplatC
               </section>
             )}
           </div>
+
+          <section
+            aria-label="Camera controls"
+            onMouseDown={(event) => event.preventDefault()}
+            className={`${VIEWER_PANEL} absolute bottom-2 right-2 z-20 p-2`}
+          >
+            <div className="flex items-center gap-2">
+              <div className="grid grid-cols-3 gap-1">
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit up"
+                  title="Orbit up (↑)"
+                  onClick={() => orbitRef.current(0, -ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↑
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit left"
+                  title="Orbit left (←)"
+                  onClick={() => orbitRef.current(-ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset view"
+                  title="Reset view (R)"
+                  onClick={() => resetRef.current()}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ⟲
+                </button>
+                <button
+                  type="button"
+                  aria-label="Orbit right"
+                  title="Orbit right (→)"
+                  onClick={() => orbitRef.current(ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  →
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit down"
+                  title="Orbit down (↓)"
+                  onClick={() => orbitRef.current(0, ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↓
+                </button>
+                <span aria-hidden="true" />
+              </div>
+              <div className="grid gap-1">
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  title="Zoom in (+)"
+                  onClick={() => zoomRef.current(1 / ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  title="Zoom out (−)"
+                  onClick={() => zoomRef.current(ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  −
+                </button>
+              </div>
+            </div>
+            <p className="mt-1.5 text-center text-[11px] leading-none text-gray-400">
+              Arrows orbit · +/− zoom · R reset
+            </p>
+          </section>
         </>
       )}
     </div>

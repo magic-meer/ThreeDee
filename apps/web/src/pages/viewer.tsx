@@ -14,6 +14,9 @@ import {
   DEFAULT_RENDERER_KIND,
   RENDERER_KIND_LABELS,
   RENDERER_KIND_STORAGE_KEY,
+  VIEWER_BUTTON,
+  VIEWER_INPUT,
+  VIEWER_PANEL,
   parseRendererKind,
 } from "../lib/renderer-settings";
 import type { RendererKind } from "../lib/renderer-settings";
@@ -264,7 +267,7 @@ export default function ViewerPage() {
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className="rounded border border-white/25 bg-white/10 px-3 py-1 text-sm hover:bg-white/20"
+          className={VIEWER_BUTTON.primary}
         >
           Choose .ply file
         </button>
@@ -287,20 +290,20 @@ export default function ViewerPage() {
               value={runId}
               onChange={(event) => handleRunIdChange(event.target.value)}
               placeholder="Paste a run id"
-              className="w-56 rounded border border-white/20 bg-gray-800 px-2 py-1 font-mono text-xs text-gray-100 placeholder:text-gray-500"
+              className={`${VIEWER_INPUT} w-56 font-mono`}
             />
           </label>
           <button
             type="button"
             onClick={listRunArtifacts}
             disabled={runBusy || !runId.trim()}
-            className="rounded bg-gray-100 px-3 py-1 text-xs font-medium text-gray-900 hover:bg-white disabled:opacity-50"
+            className={VIEWER_BUTTON.primary}
           >
             {runBusy ? "Working…" : "List PLY artifacts"}
           </button>
         </div>
         {runError && (
-          <p role="alert" className="mt-2 rounded border border-red-400/40 bg-red-950/60 p-2 text-xs text-red-100">
+          <p role="alert" className="mt-2 rounded-lg border border-red-400/40 bg-red-950/85 p-2 text-xs text-red-100 shadow-lg backdrop-blur">
             {runError}
           </p>
         )}
@@ -321,7 +324,7 @@ export default function ViewerPage() {
                     type="button"
                     onClick={() => loadListedArtifact(artifact)}
                     disabled={runBusy}
-                    className="underline disabled:opacity-50"
+                    className={VIEWER_BUTTON.ghost}
                   >
                     Load
                   </button>
@@ -330,7 +333,7 @@ export default function ViewerPage() {
             ))}
           </ul>
         )}
-        <p className="mt-2 text-[11px] text-gray-500">
+        <p className="mt-2 text-[11px] text-gray-400">
           Loading from a run downloads artifacts listed in that run&apos;s result manifest. A 404
           here means the artifact is not in the manifest.
         </p>
@@ -369,9 +372,8 @@ export default function ViewerPage() {
         <div className="absolute inset-0">
           {state.scene.kind === "mesh" ? (
             // MeshViewer keeps its own page-sized frame; the arbitrary variants
-            // stretch it to the viewport without editing that component. Its
-            // white buttons inherit no text color, so they are forced dark.
-            <div className="absolute inset-0 [&>div]:h-full [&>div]:min-h-0 [&>div]:rounded-none [&>div]:border-0 [&_button]:text-gray-900">
+            // stretch it to the viewport without editing that component.
+            <div className="absolute inset-0 [&>div]:h-full [&>div]:min-h-0 [&>div]:rounded-none [&>div]:border-0">
               <MeshViewer buffer={state.scene.buffer} />
             </div>
           ) : rendererKind === "custom" ? (
@@ -393,7 +395,7 @@ export default function ViewerPage() {
           {state.status === "ready" && (
             <section
               aria-label="Loaded scene"
-              className="pointer-events-auto rounded-lg border border-white/10 bg-gray-900/80 p-2.5 text-xs shadow-lg backdrop-blur"
+              className={`${VIEWER_PANEL} pointer-events-auto p-2.5 text-xs`}
             >
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <span className="max-w-full truncate text-sm font-semibold" title={state.fileName}>
@@ -441,14 +443,14 @@ export default function ViewerPage() {
             state.scene.cloud.mode === "gaussian" && (
               <section
                 aria-label="Renderer"
-                className="pointer-events-auto rounded-lg border border-white/10 bg-gray-900/80 p-2.5 text-xs shadow-lg backdrop-blur"
+                className={`${VIEWER_PANEL} pointer-events-auto p-2.5 text-xs`}
               >
                 <label className="flex items-center justify-between gap-2">
                   <span className="font-medium">Renderer</span>
                   <select
                     value={rendererKind}
                     onChange={(event) => setRendererKind(parseRendererKind(event.target.value))}
-                    className="rounded border border-white/20 bg-gray-800 px-1.5 py-1 text-xs text-gray-100"
+                    className={VIEWER_INPUT}
                   >
                     {RENDERER_KINDS.map((kind) => (
                       <option key={kind} value={kind}>
@@ -472,14 +474,14 @@ export default function ViewerPage() {
                 aria-expanded={loaderOpen}
                 aria-controls="viewer-loader"
                 onClick={() => setLoaderOpen((open) => !open)}
-                className="rounded border border-white/20 bg-gray-900/80 px-2 py-1 text-xs backdrop-blur hover:bg-gray-900"
+                className={VIEWER_BUTTON.ghost}
               >
                 {loaderOpen ? "▾" : "▸"} File &amp; run loader
               </button>
               {loaderOpen && (
                 <div
                   id="viewer-loader"
-                  className="mt-2 max-h-[60vh] overflow-y-auto rounded-lg border border-white/10 bg-gray-900/85 p-3 text-gray-100 shadow-lg backdrop-blur"
+                  className={`${VIEWER_PANEL} mt-2 max-h-[60vh] overflow-y-auto p-3`}
                 >
                   {loaderContent}
                 </div>
@@ -493,7 +495,7 @@ export default function ViewerPage() {
           <div
             role="status"
             aria-live="polite"
-            className="pointer-events-auto absolute left-1/2 top-3 w-[min(24rem,calc(100%-1.5rem))] -translate-x-1/2 rounded-lg border border-white/10 bg-gray-900/85 p-3 text-xs shadow-lg backdrop-blur"
+            className={`${VIEWER_PANEL} pointer-events-auto absolute left-1/2 top-3 w-[min(24rem,calc(100%-1.5rem))] -translate-x-1/2 p-3 text-xs`}
           >
             <p>
               Parsing <span className="font-mono">{state.fileName}</span>: {state.message}
@@ -520,7 +522,7 @@ export default function ViewerPage() {
         {/* Empty state: one centered card holds the drop zone and run loader. */}
         {state.status === "empty" && (
           <div className="absolute inset-0 flex items-center justify-center p-4">
-            <div className="pointer-events-auto max-h-[calc(100%-2rem)] w-full max-w-xl overflow-y-auto rounded-xl border border-white/10 bg-gray-900/85 p-4 text-gray-100 shadow-2xl backdrop-blur">
+            <div className={`${VIEWER_PANEL} pointer-events-auto max-h-[calc(100%-2rem)] w-full max-w-xl overflow-y-auto p-4`}>
               <h2 className="text-lg font-semibold">Load a scene</h2>
               <p className="mb-3 mt-1 text-xs text-gray-400">
                 Drop a .ply anywhere on this page, or use the loader below.

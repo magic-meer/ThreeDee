@@ -1,7 +1,18 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { SplatCloud } from "../lib/ply";
+import {
+  ORBIT_STEP,
+  VIEWER_BUTTON,
+  VIEWER_FOCUS_RING,
+  VIEWER_PANEL,
+  ZOOM_FACTOR,
+  handleViewerKey,
+  orbitCamera,
+  zoomCamera,
+} from "../lib/renderer-settings";
 
 /**
  * In-repo Gaussian-splat renderer: one three.js point-sprite draw call with a
@@ -123,6 +134,8 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
   const materialRef = useRef<THREE.ShaderMaterial | null>(null);
   const pointsRef = useRef<THREE.Points | null>(null);
   const frameRef = useRef<() => void>(() => {});
+  const orbitRef = useRef<(deltaTheta: number, deltaPhi: number) => void>(() => {});
+  const zoomRef = useRef<(factor: number) => void>(() => {});
   const [background, setBackground] = useState<BackgroundName>("dark");
   const [error, setError] = useState<string | null>(null);
 
@@ -154,6 +167,16 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
+
+    // The pad and keyboard drive the same camera + orbit target as the mouse.
+    orbitRef.current = (deltaTheta, deltaPhi) => {
+      orbitCamera(camera.position, controls.target, deltaTheta, deltaPhi);
+      controls.update();
+    };
+    zoomRef.current = (factor) => {
+      zoomCamera(camera.position, controls.target, factor);
+      controls.update();
+    };
 
     sceneRef.current = scene;
     cameraRef.current = camera;
@@ -205,6 +228,8 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
       controlsRef.current = null;
       rendererRef.current = null;
       frameRef.current = () => {};
+      orbitRef.current = () => {};
+      zoomRef.current = () => {};
     };
   }, []);
 
@@ -298,10 +323,26 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
     };
   }, [cloud]);
 
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    handleViewerKey(event, {
+      orbit: (deltaTheta, deltaPhi) => orbitRef.current(deltaTheta, deltaPhi),
+      zoom: (factor) => zoomRef.current(factor),
+      reset: () => frameRef.current(),
+    });
+  }
+
   return (
     <div
       ref={mountRef}
-      className="absolute inset-0 overflow-hidden"
+      tabIndex={0}
+      aria-label="3D viewport: arrow keys orbit, plus and minus zoom, R resets. Drag to orbit, scroll to zoom."
+      onKeyDown={handleKeyDown}
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest("button, input, select, textarea, a")) return;
+        event.currentTarget.focus({ preventScroll: true });
+      }}
+      className={`absolute inset-0 overflow-hidden ${VIEWER_FOCUS_RING} focus-visible:ring-inset`}
       style={{ backgroundColor: BACKGROUNDS[background] }}
     >
       {error ? (
@@ -317,26 +358,108 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
             <button
               type="button"
               onClick={() => frameRef.current()}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs text-gray-900 backdrop-blur hover:bg-white"
+              className={VIEWER_BUTTON.ghost}
             >
               Reset view
             </button>
             <button
               type="button"
               onClick={() => setBackground((current) => (current === "dark" ? "light" : "dark"))}
-              className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs text-gray-900 backdrop-blur hover:bg-white"
+              className={VIEWER_BUTTON.ghost}
             >
               {background === "dark" ? "Light background" : "Dark background"}
             </button>
           </div>
-          <div className="pointer-events-none absolute bottom-2 left-2 z-10 max-w-sm rounded bg-black/55 p-2 text-[11px] leading-tight text-white backdrop-blur">
+          <div className={`${VIEWER_PANEL} pointer-events-none absolute bottom-2 left-2 z-10 max-w-sm p-2 text-[11px] leading-tight`}>
             <p className="font-semibold">Approximate renderer</p>
-            <p>
+            <p className="text-gray-300">
               Depth is sorted once for the initial view, so blending can be wrong while orbiting.
               Splats are drawn as screen-facing ellipses estimated from the projected covariance,
               not the exact Gaussian. Base color only (no spherical harmonics).
             </p>
           </div>
+          <section
+            aria-label="Camera controls"
+            onMouseDown={(event) => event.preventDefault()}
+            className={`${VIEWER_PANEL} absolute bottom-2 right-2 z-20 p-2`}
+          >
+            <div className="flex items-center gap-2">
+              <div className="grid grid-cols-3 gap-1">
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit up"
+                  title="Orbit up (↑)"
+                  onClick={() => orbitRef.current(0, -ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↑
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit left"
+                  title="Orbit left (←)"
+                  onClick={() => orbitRef.current(-ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset view"
+                  title="Reset view (R)"
+                  onClick={() => frameRef.current()}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ⟲
+                </button>
+                <button
+                  type="button"
+                  aria-label="Orbit right"
+                  title="Orbit right (→)"
+                  onClick={() => orbitRef.current(ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  →
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit down"
+                  title="Orbit down (↓)"
+                  onClick={() => orbitRef.current(0, ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↓
+                </button>
+                <span aria-hidden="true" />
+              </div>
+              <div className="grid gap-1">
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  title="Zoom in (+)"
+                  onClick={() => zoomRef.current(1 / ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  title="Zoom out (−)"
+                  onClick={() => zoomRef.current(ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  −
+                </button>
+              </div>
+            </div>
+            <p className="mt-1.5 text-center text-[11px] leading-none text-gray-400">
+              Arrows orbit · +/− zoom · R reset
+            </p>
+          </section>
         </>
       )}
     </div>

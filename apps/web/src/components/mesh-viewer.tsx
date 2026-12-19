@@ -1,8 +1,19 @@
 import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { PLYLoader } from "three/examples/jsm/loaders/PLYLoader.js";
 import type { PlyFormat } from "../lib/ply";
+import {
+  ORBIT_STEP,
+  VIEWER_BUTTON,
+  VIEWER_FOCUS_RING,
+  VIEWER_PANEL,
+  ZOOM_FACTOR,
+  handleViewerKey,
+  orbitCamera,
+  zoomCamera,
+} from "../lib/renderer-settings";
 
 const BACKGROUNDS = { dark: "#111318", light: "#eef1f5" } as const;
 type BackgroundName = keyof typeof BACKGROUNDS;
@@ -89,6 +100,8 @@ export default function MeshViewer({ buffer }: { buffer: ArrayBuffer }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<THREE.Scene | null>(null);
   const resetRef = useRef<() => void>(() => {});
+  const orbitRef = useRef<(deltaTheta: number, deltaPhi: number) => void>(() => {});
+  const zoomRef = useRef<(factor: number) => void>(() => {});
   const [background, setBackground] = useState<BackgroundName>("dark");
   const [error, setError] = useState<string | null>(null);
 
@@ -105,6 +118,8 @@ export default function MeshViewer({ buffer }: { buffer: ArrayBuffer }) {
 
     setError(null);
     resetRef.current = () => {};
+    orbitRef.current = () => {};
+    zoomRef.current = () => {};
     sceneRef.current = null;
 
     let geometry: THREE.BufferGeometry | null = null;
@@ -178,6 +193,14 @@ export default function MeshViewer({ buffer }: { buffer: ArrayBuffer }) {
 
       const activeRenderer = renderer;
       const activeControls = controls;
+      orbitRef.current = (deltaTheta, deltaPhi) => {
+        orbitCamera(camera.position, activeControls.target, deltaTheta, deltaPhi);
+        activeControls.update();
+      };
+      zoomRef.current = (factor) => {
+        zoomCamera(camera.position, activeControls.target, factor);
+        activeControls.update();
+      };
       activeRenderer.setAnimationLoop(() => {
         activeControls.update();
         activeRenderer.render(scene, camera);
@@ -206,13 +229,31 @@ export default function MeshViewer({ buffer }: { buffer: ArrayBuffer }) {
       material?.dispose();
       sceneRef.current = null;
       resetRef.current = () => {};
+      orbitRef.current = () => {};
+      zoomRef.current = () => {};
     };
   }, [buffer]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    handleViewerKey(event, {
+      orbit: (deltaTheta, deltaPhi) => orbitRef.current(deltaTheta, deltaPhi),
+      zoom: (factor) => zoomRef.current(factor),
+      reset: () => resetRef.current(),
+    });
+  }
 
   return (
     <div
       ref={mountRef}
-      className="relative h-[65vh] min-h-[320px] w-full overflow-hidden rounded border border-gray-300"
+      tabIndex={0}
+      aria-label="3D mesh viewport: arrow keys orbit, plus and minus zoom, R resets. Drag to orbit, scroll to zoom."
+      onKeyDown={handleKeyDown}
+      onPointerDown={(event) => {
+        const target = event.target as HTMLElement;
+        if (target.closest("button, input, select, textarea, a")) return;
+        event.currentTarget.focus({ preventScroll: true });
+      }}
+      className={`relative h-[65vh] min-h-[320px] w-full overflow-hidden rounded border border-gray-300 ${VIEWER_FOCUS_RING} focus-visible:ring-inset`}
       style={{ backgroundColor: BACKGROUNDS[background] }}
     >
       {error ? (
@@ -223,22 +264,106 @@ export default function MeshViewer({ buffer }: { buffer: ArrayBuffer }) {
           {error}
         </div>
       ) : (
-        <div className="absolute right-2 top-2 z-10 flex gap-2">
-          <button
-            type="button"
-            onClick={() => resetRef.current()}
-            className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs hover:bg-white"
+        <>
+          <div className="absolute right-2 top-2 z-10 flex gap-2">
+            <button
+              type="button"
+              onClick={() => resetRef.current()}
+              className={VIEWER_BUTTON.ghost}
+            >
+              Reset view
+            </button>
+            <button
+              type="button"
+              onClick={() => setBackground((current) => (current === "dark" ? "light" : "dark"))}
+              className={VIEWER_BUTTON.ghost}
+            >
+              {background === "dark" ? "Light background" : "Dark background"}
+            </button>
+          </div>
+          <section
+            aria-label="Camera controls"
+            onMouseDown={(event) => event.preventDefault()}
+            className={`${VIEWER_PANEL} absolute bottom-2 right-2 z-20 p-2`}
           >
-            Reset view
-          </button>
-          <button
-            type="button"
-            onClick={() => setBackground((current) => (current === "dark" ? "light" : "dark"))}
-            className="rounded border border-gray-300 bg-white/90 px-2 py-1 text-xs hover:bg-white"
-          >
-            {background === "dark" ? "Light background" : "Dark background"}
-          </button>
-        </div>
+            <div className="flex items-center gap-2">
+              <div className="grid grid-cols-3 gap-1">
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit up"
+                  title="Orbit up (↑)"
+                  onClick={() => orbitRef.current(0, -ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↑
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit left"
+                  title="Orbit left (←)"
+                  onClick={() => orbitRef.current(-ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  aria-label="Reset view"
+                  title="Reset view (R)"
+                  onClick={() => resetRef.current()}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ⟲
+                </button>
+                <button
+                  type="button"
+                  aria-label="Orbit right"
+                  title="Orbit right (→)"
+                  onClick={() => orbitRef.current(ORBIT_STEP, 0)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  →
+                </button>
+                <span aria-hidden="true" />
+                <button
+                  type="button"
+                  aria-label="Orbit down"
+                  title="Orbit down (↓)"
+                  onClick={() => orbitRef.current(0, ORBIT_STEP)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  ↓
+                </button>
+                <span aria-hidden="true" />
+              </div>
+              <div className="grid gap-1">
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  title="Zoom in (+)"
+                  onClick={() => zoomRef.current(1 / ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  title="Zoom out (−)"
+                  onClick={() => zoomRef.current(ZOOM_FACTOR)}
+                  className={VIEWER_BUTTON.icon}
+                >
+                  −
+                </button>
+              </div>
+            </div>
+            <p className="mt-1.5 text-center text-[11px] leading-none text-gray-400">
+              Arrows orbit · +/− zoom · R reset
+            </p>
+          </section>
+        </>
       )}
     </div>
   );
