@@ -537,6 +537,11 @@ export default function RunDetail() {
   async function handleDownload(artifact: Artifact) {
     const path = artifact.relative_path;
     if (!path || !run || download.status === "downloading") return;
+    // Export uses the local copy when present and pulls it from Kaggle first otherwise.
+    if (!isCached(artifact)) {
+      if (!artifact.fetchable) return;
+      if (!(await handleFetch(artifact))) return;
+    }
     const controller = new AbortController();
     downloadAbortRef.current = controller;
     const startedAt = Date.now();
@@ -606,10 +611,11 @@ export default function RunDetail() {
     const path = artifact.relative_path;
     if (!path || artifact.source === "database") return "—";
     if (!isCached(artifact)) {
+      if (!artifact.fetchable) return <span className="text-xs text-gray-500">Not on disk</span>;
       return (
-        <span className="text-xs text-gray-500">
-          {artifact.fetchable ? "Fetch first" : "Not on disk"}
-        </span>
+        <button type="button" onClick={() => void handleDownload(artifact)} className="underline">
+          Export (fetch first)
+        </button>
       );
     }
     const current = download.status !== "idle" && download.path === path ? download : null;
