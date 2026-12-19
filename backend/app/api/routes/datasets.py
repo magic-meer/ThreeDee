@@ -99,7 +99,7 @@ async def upload_files(dataset_id: str, files: list[UploadFile] = File(...)) -> 
         if dataset is None:
             raise HTTPException(status_code=404, detail="Dataset not found")
         try:
-            result = await upload_service.store_images(dataset_id, files)
+            result = await upload_service.store_files(dataset_id, files)
         except UploadError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -114,6 +114,11 @@ async def upload_files(dataset_id: str, files: list[UploadFile] = File(...)) -> 
         dataset = session.get(Dataset, dataset_id)
         if dataset is None:
             raise HTTPException(status_code=404, detail="Dataset not found")
+        kind = result.get("kind", "images")
+        if kind == "video":
+            dataset.source_type = "video"
+        elif dataset.source_type == "video":
+            dataset.source_type = "images"
         manifest = build_manifest(
             dataset.id, result["storage_path"], dataset.source_type, "uploaded"
         )
@@ -121,7 +126,10 @@ async def upload_files(dataset_id: str, files: list[UploadFile] = File(...)) -> 
         dataset.storage_path = result["storage_path"]
         dataset.image_count = image_count
         dataset.status = "uploaded"
-        if result["width"] and result["height"]:
+        if kind == "video":
+            dataset.width = None
+            dataset.height = None
+        elif result["width"] and result["height"]:
             dataset.width = result["width"]
             dataset.height = result["height"]
         session.commit()
@@ -130,6 +138,7 @@ async def upload_files(dataset_id: str, files: list[UploadFile] = File(...)) -> 
             "uploaded": result["uploaded"],
             "image_count": image_count,
             "files": result["files"],
+            "source_type": dataset.source_type,
         }
     finally:
         session.close()

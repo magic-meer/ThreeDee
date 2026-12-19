@@ -30,6 +30,7 @@ from backend.app.db.session import get_session
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REMOTE_DIR = REPO_ROOT / "kaggle" / "remote"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 KERNEL_METADATA_FILE = "kernel-metadata.json"
 RESULT_MANIFEST_FILE = "result_manifest.json"
 BUNDLE_ARCHIVE_FILE = "bundle.zip"
@@ -133,40 +134,60 @@ def _safe_member_name(name: str) -> str:
 
 
 def build_bundle(dataset_path: str | Path, config: dict[str, Any], bundle_dir: Path) -> int:
-    """Write ``bundle_dir/bundle.zip`` with config.json and images/*.
+    """Write ``bundle_dir/bundle.zip`` with config.json and images/* or video/*.
 
     A single archive is uploaded as one plain file: the Kaggle client skips
     folders unless it is in dir-mode. Members are regular files only, in a
     fixed order with fixed metadata, so the same capture gives the same zip.
+    A video capture gets ``source_type: video`` in config.json so the driver
+    extracts frames before preparing images.
     """
     source = Path(dataset_path)
-    images = (
-        sorted(
+    if source.is_dir():
+        images = sorted(
             p
             for p in source.iterdir()
             if p.is_file() and not p.is_symlink() and p.suffix.lower() in IMAGE_SUFFIXES
         )
-        if source.is_dir()
-        else []
-    )
-    if not images:
+        videos = sorted(
+            p
+            for p in source.iterdir()
+            if p.is_file() and not p.is_symlink() and p.suffix.lower() in VIDEO_SUFFIXES
+        )
+    else:
+        images, videos = [], []
+    if images and videos:
         raise KaggleRunError(
-            "KAGGLE_DATASET_EMPTY", f"no .jpg/.jpeg/.png images found in {source}"
+            "KAGGLE_INVALID_BUNDLE",
+            f"{source} contains both images and video; a capture is one or the other",
+        )
+    if len(videos) > 1:
+        raise KaggleRunError(
+            "KAGGLE_INVALID_BUNDLE", f"expected one video in {source}, found {len(videos)}"
+        )
+    if not images and not videos:
+        raise KaggleRunError(
+            "KAGGLE_DATASET_EMPTY", f"no .jpg/.jpeg/.png images or video found in {source}"
         )
     bundle_dir.mkdir(parents=True, exist_ok=True)
     archive_path = bundle_dir / BUNDLE_ARCHIVE_FILE
     tmp = archive_path.with_name(archive_path.name + ".tmp")
+    driver_config = {**config, "source_type": "video"} if videos else config
     with zipfile.ZipFile(tmp, "w") as archive:
         archive.writestr(
             _archive_member(_safe_member_name("config.json")),
-            json.dumps(config, indent=2) + "\n",
+            json.dumps(driver_config, indent=2) + "\n",
         )
         for image in images:
             member = _safe_member_name(f"images/{image.name}")
             with image.open("rb") as src, archive.open(_archive_member(member), "w") as dst:
                 shutil.copyfileobj(src, dst)
+        for video in videos:
+            member = _safe_member_name(f"video/{video.name}")
+            with video.open("rb") as src, archive.open(_archive_member(member), "w") as dst:
+                shutil.copyfileobj(src, dst)
     os.replace(tmp, archive_path)
-    return len(images)
+    return len(images) + len(videos)
 
 
 def _slug(value: str, limit: int) -> str:

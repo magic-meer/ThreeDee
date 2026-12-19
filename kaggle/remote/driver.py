@@ -2,11 +2,13 @@
 """Static Kaggle driver: reconstruct a captured scene inside a pushed kernel.
 
 Input (mounted read-only): /kaggle/input/<dataset-slug>/ in either layout:
-    bundle.zip   containing config.json and images/*.{jpg,png} (preferred)
+    bundle.zip   containing config.json and images/*.{jpg,png} or video/<file>
+                 (preferred)
     or the plain tree:
-    images/*.{jpg,png}
+    images/*.{jpg,png} or video/<file>
     config.json  {"method": "splatfacto"|"nerfacto", "iterations": int,
-                  "stride": int, "max_side": int, "smoke_stride": int}
+                  "stride": int, "max_side": int, "smoke_stride": int,
+                  "source_type": "images"|"video" (optional, default images)}
 Output: /kaggle/working/output/ (result_manifest.json, summary.json,
 eval_metrics.json, splat.ply for splatfacto, logs/).
 
@@ -39,6 +41,10 @@ KAGGLE_INPUT = Path("/kaggle/input")
 KAGGLE_WORKING = Path("/kaggle/working")
 REEXEC_ENV = "THREEDEE_REMOTE_REEXEC"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
+VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
+SOURCE_TYPES = {"images", "video"}
+MAX_VIDEO_FRAMES = 300
+VIDEO_FPS = 2
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
 CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
 BUNDLE_ARCHIVE = "bundle.zip"
@@ -189,6 +195,11 @@ def load_config(dataset_dir: Path) -> dict[str, Any]:
         value = payload[name]
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
             raise RemoteError(f"{path}: {name} must be a positive integer, got {value!r}")
+    source_type = payload.get("source_type", "images")
+    if source_type not in SOURCE_TYPES:
+        raise RemoteError(
+            f"{path}: source_type must be one of {sorted(SOURCE_TYPES)}, got {source_type!r}"
+        )
     return payload
 
 
@@ -200,6 +211,117 @@ def dataset_images(dataset_dir: Path) -> list[Path]:
     if not images:
         raise RemoteError(f"no .jpg/.jpeg/.png images found in {images_dir}")
     return images
+
+
+def dataset_videos(dataset_dir: Path) -> list[Path]:
+    """The single video file of a capture, stored under video/ or the dataset root."""
+    root = Path(dataset_dir)
+    videos: list[Path] = []
+    for folder in (root / "video", root):
+        if not folder.is_dir():
+            continue
+        videos.extend(
+            path
+            for path in sorted(folder.iterdir())
+            if path.is_file() and not path.is_symlink() and path.suffix.lower() in VIDEO_SUFFIXES
+        )
+    if not videos:
+        raise RemoteError(
+            f"no video file ({', '.join(sorted(VIDEO_SUFFIXES))}) found under {root}"
+        )
+    if len(videos) > 1:
+        raise RemoteError(f"expected exactly one video under {root}, found {len(videos)}")
+    return videos
+
+
+def extract_video_frames(
+    video_path: Path,
+    output_dir: Path,
+    max_frames: int = MAX_VIDEO_FRAMES,
+    fps: int = VIDEO_FPS,
+) -> int:
+    """Extract capped JPEG frames from a video with ffmpeg (argv list, no shell)."""
+    source = Path(video_path)
+    if not source.is_file():
+        raise RemoteError(f"video file not found: {source}")
+    if max_frames < 1 or fps < 1:
+        raise RemoteError(f"invalid frame extraction caps: max_frames={max_frames} fps={fps}")
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RemoteError(
+            "ffmpeg is required to extract frames from a video capture, "
+            "but it was not found on PATH"
+        )
+    destination = Path(output_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    if any(destination.iterdir()):
+        raise RemoteError(f"frame output directory is not empty: {destination}")
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        str(source),
+        "-vf",
+        f"fps={fps}",
+        "-frames:v",
+        str(max_frames),
+        "-q:v",
+        "2",
+        str(destination / "f_%05d.jpg"),
+    ]
+    result = subprocess.run(
+        command,
+        shell=False,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=3600,
+    )
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip()
+        raise RemoteError(
+            f"ffmpeg frame extraction failed with exit code {result.returncode}: {stderr}"
+        )
+    frames = sorted(path for path in destination.glob("f_*.jpg") if path.is_file())
+    if not frames:
+        raise RemoteError("ffmpeg produced no frames from the video capture")
+    if len(frames) > max_frames:
+        raise RemoteError(
+            f"ffmpeg produced {len(frames)} frames, more than max_frames={max_frames}"
+        )
+    return len(frames)
+
+
+def resolve_source_images(
+    dataset_dir: Path, config: dict[str, Any], work_dir: Path
+) -> tuple[list[Path], dict[str, Any] | None]:
+    """Images of the capture, or frames of its video extracted before preparation."""
+    if config.get("source_type", "images") != "video":
+        return dataset_images(dataset_dir), None
+    videos = dataset_videos(dataset_dir)
+    frames_dir = Path(work_dir) / "data" / "frames"
+    # The driver re-executes itself under the GPU venv, so reuse frames
+    # extracted by the first pass instead of failing on a non-empty directory.
+    frames = (
+        sorted(path for path in frames_dir.glob("f_*.jpg") if path.is_file())
+        if frames_dir.is_dir()
+        else []
+    )
+    if frames:
+        extracted = len(frames)
+    else:
+        extracted = extract_video_frames(videos[0], frames_dir, max_frames=MAX_VIDEO_FRAMES)
+        frames = sorted(path for path in frames_dir.glob("f_*.jpg") if path.is_file())
+    log(f"video frames ready: {extracted} (cap {MAX_VIDEO_FRAMES}) from {videos[0].name}")
+    return frames, {
+        "source_type": "video",
+        "video": videos[0].name,
+        "frames_extracted": extracted,
+        "max_frames": MAX_VIDEO_FRAMES,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -411,6 +533,7 @@ def publish_outputs(
     preflight_errors: list[str],
     started_at: str,
     duration_seconds: float,
+    video: dict[str, Any] | None = None,
 ) -> None:
     """Copy the run's artifacts into output_dir and rewrite the manifest to match."""
     output_dir = Path(output_dir)
@@ -508,6 +631,8 @@ def publish_outputs(
             "preflight_errors": preflight_errors,
         },
     }
+    if video is not None:
+        summary["video"] = video
     write_json_atomic(output_dir / "summary.json", summary)
     artifacts.append(
         {
@@ -649,6 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     context: dict[str, Any] = {}
     setup_returncode: int | None = None
     preflight_errors: list[str] = []
+    video_summary: dict[str, Any] | None = None
 
     try:
         dataset_dir = discover_dataset_dir(input_dir)
@@ -661,7 +787,9 @@ def main(argv: list[str] | None = None) -> int:
             f"config: method={config['method']} iterations={config['iterations']} "
             f"stride={config['stride']} max_side={config['max_side']} smoke_stride={config['smoke_stride']}"
         )
-        source_images = dataset_images(dataset_dir)
+        source_images, video_summary = resolve_source_images(dataset_dir, config, work_dir)
+        if video_summary is not None:
+            context["video"] = video_summary
         log(f"source images: {len(source_images)}")
 
         repo_dir = work_dir / "ThreeDee"
@@ -770,6 +898,7 @@ def main(argv: list[str] | None = None) -> int:
             preflight_errors=preflight_errors,
             started_at=started_at,
             duration_seconds=time.monotonic() - started,
+            video=video_summary,
         )
         log(f"done: status={entry['status']} (results in {output_dir})")
         return 0 if entry["status"] == "completed" else 1

@@ -297,6 +297,100 @@ def test_upload_recounts_image_count_from_disk(storage, db, monkeypatch):
         session.close()
 
 
+def _mp4_bytes() -> bytes:
+    return b"\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41" + b"\x00" * 64
+
+
+@pytest.mark.parametrize(
+    ("name", "payload"),
+    [
+        ("clip.mp4", b"\x00\x00\x00\x18ftypisom" + b"\x00" * 32),
+        ("clip.mov", b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 32),
+        ("clip.mkv", b"\x1aE\xdf\xa3" + b"\x00" * 32),
+        ("clip.webm", b"\x1aE\xdf\xa3" + b"\x00" * 32),
+        ("clip.avi", b"RIFF\x00\x00\x00\x00AVI " + b"\x00" * 32),
+    ],
+)
+def test_video_containers_accepted(storage, name, payload):
+    result = asyncio.run(service.store_files("ds", [FakeUpload(name, payload)]))
+    assert result["kind"] == "video"
+    assert result["image_count"] == 0
+    assert [item["filename"] for item in result["files"]] == [name]
+    stored = _stored_files(storage)
+    assert [path.name for path in stored] == [name]
+    assert stored[0].read_bytes() == payload
+
+
+def test_video_magic_spoof_rejected(storage):
+    with pytest.raises(UploadError, match="does not match"):
+        asyncio.run(service.store_files("ds", [FakeUpload("clip.mp4", b"just text")]))
+    assert _stored_files(storage) == []
+
+
+def test_mixed_images_and_video_rejected(storage):
+    with pytest.raises(UploadError) as excinfo:
+        asyncio.run(
+            service.store_files(
+                "ds", [FakeUpload("a.png", _png_bytes()), FakeUpload("clip.mp4", _mp4_bytes())]
+            )
+        )
+    assert excinfo.value.status_code == 409
+    assert _stored_files(storage) == []
+
+
+def test_one_video_per_dataset(storage):
+    asyncio.run(service.store_files("ds", [FakeUpload("one.mp4", _mp4_bytes())]))
+    with pytest.raises(UploadError) as excinfo:
+        asyncio.run(service.store_files("ds", [FakeUpload("two.mp4", _mp4_bytes())]))
+    assert excinfo.value.status_code == 409
+    with pytest.raises(UploadError) as excinfo:
+        asyncio.run(service.store_images("ds", [FakeUpload("a.png", _png_bytes())]))
+    assert excinfo.value.status_code == 409
+
+
+def test_video_upload_updates_dataset(storage, db):
+    _seed_dataset()
+    result = asyncio.run(
+        upload_files("ds-1", files=[FakeUpload("clip.mp4", _mp4_bytes())])
+    )
+    assert result["source_type"] == "video"
+    assert result["image_count"] == 0
+    session = get_session()
+    try:
+        dataset = session.get(Dataset, "ds-1")
+        assert dataset.source_type == "video"
+        assert dataset.image_count == 0
+        assert dataset.status == "uploaded"
+        assert dataset.storage_path == str(storage / "ds-1")
+    finally:
+        session.close()
+
+
+def test_mixed_upload_rejected_by_api(storage, db):
+    _seed_dataset()
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(
+            upload_files(
+                "ds-1",
+                files=[FakeUpload("a.png", _png_bytes()), FakeUpload("clip.mp4", _mp4_bytes())],
+            )
+        )
+    assert excinfo.value.status_code == 409
+
+
+def test_manifest_includes_video(storage):
+    directory = storage / "ds"
+    directory.mkdir()
+    (directory / "clip.mp4").write_bytes(_mp4_bytes())
+    manifest = build_manifest("ds", str(directory), "video", "uploaded")
+    assert manifest["image_count"] == 0
+    assert manifest["video_count"] == 1
+    assert manifest["videos"] == [
+        {"filename": "clip.mp4", "size_bytes": len(_mp4_bytes())}
+    ]
+    assert manifest["total_bytes"] == len(_mp4_bytes())
+
+
 def test_concurrent_uploads_keep_image_count_consistent(storage, db):
     _seed_dataset()
     first = _png_bytes(color=(255, 0, 0))

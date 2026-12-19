@@ -15,15 +15,22 @@ import {
   DEFAULT_MAX_SIDE,
   MAX_SIDE_CHOICES,
   convertToJpeg,
+  extensionOf,
   isImageFile,
   summarizeImages,
 } from "../lib/image-prep";
 import type { PreparedImage } from "../lib/image-prep";
 
-const ACCEPT_ATTR = "image/*,.heic,.heif";
+const ACCEPT_ATTR = "image/*,.heic,.heif,video/*,.mp4,.mov,.m4v,.avi,.mkv,.webm";
+const VIDEO_EXTENSIONS = new Set([".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"]);
 // Client-side guards mirror the backend defaults; the API enforces the real limits.
 const MAX_FILES = 500;
 const MAX_FILE_BYTES = 2048 * 1024 * 1024;
+
+function isVideoFile(file: { name: string; type?: string }): boolean {
+  if (file.type && file.type.startsWith("video/")) return true;
+  return VIDEO_EXTENSIONS.has(extensionOf(file.name));
+}
 
 const METHODS = [
   {
@@ -111,6 +118,8 @@ export default function UploadPage() {
 
   const [images, setImages] = useState<PreparedImage[]>([]);
   const imagesRef = useRef<PreparedImage[]>([]);
+  const [video, setVideo] = useState<File | null>(null);
+  const videoRef = useRef<File | null>(null);
   const urlsRef = useRef<Set<string>>(new Set());
   const nextIdRef = useRef(1);
   const queueRef = useRef<string[]>([]);
@@ -180,7 +189,9 @@ export default function UploadPage() {
       .then((next) => {
         if (cancelled) return;
         setAvailableDatasets(next);
-        setRunDatasetId(next.find((item) => item.image_count > 0)?.id ?? "");
+        setRunDatasetId(
+          next.find((item) => item.image_count > 0 || item.source_type === "video")?.id ?? "",
+        );
       })
       .catch((err) => {
         if (!cancelled) setDatasetsError(errorMessage(err));
@@ -192,10 +203,12 @@ export default function UploadPage() {
 
   // Runs can target any dataset that already has images, including ones from
   // an earlier visit; the in-session upload dataset wins when present.
-  const selectableDatasets = availableDatasets.filter((item) => item.image_count > 0);
+  const selectableDatasets = availableDatasets.filter(
+    (item) => item.image_count > 0 || item.source_type === "video",
+  );
   if (
     dataset &&
-    datasetImageCount > 0 &&
+    (datasetImageCount > 0 || dataset.source_type === "video") &&
     !selectableDatasets.some((item) => item.id === dataset.id)
   ) {
     selectableDatasets.unshift({ ...dataset, image_count: datasetImageCount });
@@ -252,8 +265,41 @@ export default function UploadPage() {
     let ignored = 0;
 
     for (const file of incoming) {
+      if (isVideoFile(file)) {
+        if (file.size === 0) {
+          problems.push(`${file.name}: empty file`);
+          continue;
+        }
+        if (file.size > MAX_FILE_BYTES) {
+          problems.push(
+            `${file.name}: ${formatBytes(file.size)} exceeds the client limit of ${formatBytes(MAX_FILE_BYTES)}`,
+          );
+          continue;
+        }
+        if (next.length > 0) {
+          problems.push(
+            `${file.name}: a dataset is either images or one video; remove the images first`,
+          );
+          continue;
+        }
+        if (videoRef.current) {
+          problems.push(
+            `${file.name}: only one video per dataset (${videoRef.current.name} is selected)`,
+          );
+          continue;
+        }
+        videoRef.current = file;
+        setVideo(file);
+        continue;
+      }
       if (!isImageFile(file)) {
         ignored += 1;
+        continue;
+      }
+      if (videoRef.current) {
+        problems.push(
+          `${file.name}: a dataset is either images or one video; remove the video first`,
+        );
         continue;
       }
       if (file.size === 0) {
@@ -339,9 +385,16 @@ export default function UploadPage() {
     imagesRef.current = [];
     queueRef.current = [];
     pausedRef.current = false;
+    videoRef.current = null;
+    setVideo(null);
     setPaused(false);
     setImages([]);
     setNotices([]);
+  }
+
+  function removeVideo() {
+    videoRef.current = null;
+    setVideo(null);
   }
 
   function togglePause() {
@@ -369,11 +422,12 @@ export default function UploadPage() {
 
   async function handleUpload() {
     if (!projectId || busy) return;
+    const selectedVideo = videoRef.current;
     const ready = imagesRef.current.filter(
       (item): item is PreparedImage & { converted: File } =>
         item.status === "ready" && item.converted !== undefined,
     );
-    if (ready.length === 0) return;
+    if (!selectedVideo && ready.length === 0) return;
     setBusy(true);
     setError(null);
     try {
@@ -381,25 +435,35 @@ export default function UploadPage() {
       if (!target) {
         target = await createDataset(projectId, {
           name: `Upload ${new Date().toLocaleString()}`,
-          source_type: "images",
+          source_type: selectedVideo ? "video" : "images",
         });
         setDataset(target);
         setDatasetImageCount(target.image_count);
       }
-      // Only the normalized JPEGs are uploaded; originals never leave the browser.
+      // Images go as normalized JPEGs; a video goes as-is and is split into
+      // frames by the worker. Originals never leave the browser for images.
       const result = await uploadDatasetFiles(
         target.id,
-        ready.map((item) => item.converted),
+        selectedVideo ? [selectedVideo] : ready.map((item) => item.converted),
       );
       setUploadResult(result);
       setDatasetImageCount(result.image_count);
       setRunDatasetId(target.id);
+      if (selectedVideo) {
+        setDataset({ ...target, source_type: "video", status: "uploaded" });
+      }
       setAvailableDatasets((previous) => {
+        const sourceType = selectedVideo ? "video" : target.source_type;
         if (!previous.some((item) => item.id === target.id)) {
-          return [{ ...target, image_count: result.image_count }, ...previous];
+          return [
+            { ...target, source_type: sourceType, image_count: result.image_count },
+            ...previous,
+          ];
         }
         return previous.map((item) =>
-          item.id === target.id ? { ...item, image_count: result.image_count } : item,
+          item.id === target.id
+            ? { ...item, source_type: sourceType, image_count: result.image_count }
+            : item,
         );
       });
       clearImages();
@@ -485,7 +549,7 @@ export default function UploadPage() {
         </Link>{" "}
         / upload
       </p>
-      <h1 className="mb-4 text-2xl font-bold">Upload images</h1>
+      <h1 className="mb-4 text-2xl font-bold">Upload images or a video</h1>
 
       <div
         onDragOver={(event) => {
@@ -499,8 +563,8 @@ export default function UploadPage() {
         }`}
       >
         <p className="mb-2 text-gray-700">
-          Drag and drop images or a whole folder here. Files are re-encoded to JPEG before
-          upload.
+          Drag and drop images, a whole folder, or one video here. Images are re-encoded to
+          JPEG before upload; a video is sent as-is and split into frames on the worker.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-2">
           <button
@@ -547,6 +611,28 @@ export default function UploadPage() {
         <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
           Could not list existing datasets: {datasetsError}
         </p>
+      )}
+
+      {video && (
+        <div className="mt-4 flex items-center gap-3 rounded border border-gray-200 px-3 py-2 text-sm">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-gray-200 bg-gray-50 text-xs text-gray-500">
+            video
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate">{video.name}</p>
+            <p className="text-xs text-gray-500">
+              {formatBytes(video.size)} · duration unknown · sent as-is, frames are extracted on
+              the worker
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={removeVideo}
+            className="shrink-0 text-gray-600 underline"
+          >
+            Remove
+          </button>
+        </div>
       )}
 
       {images.length > 0 && (
@@ -643,14 +729,16 @@ export default function UploadPage() {
         <button
           type="button"
           onClick={handleUpload}
-          disabled={readyCount === 0 || busy}
+          disabled={(!video && readyCount === 0) || busy}
           className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
         >
           {busy
             ? "Uploading files…"
-            : dataset
-              ? `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"} into dataset ${dataset.id}`
-              : `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"}`}
+            : video
+              ? `Upload video ${video.name}`
+              : dataset
+                ? `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"} into dataset ${dataset.id}`
+                : `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"}`}
         </button>
         {busy && (
           <span className="text-sm text-gray-600">
@@ -672,8 +760,10 @@ export default function UploadPage() {
 
       {dataset && (
         <p className="mt-3 text-sm text-gray-600">
-          Dataset <span className="font-mono">{dataset.id}</span> · stored images:{" "}
-          {datasetImageCount}
+          Dataset <span className="font-mono">{dataset.id}</span> ·{" "}
+          {dataset.source_type === "video"
+            ? "video capture"
+            : `stored images: ${datasetImageCount}`}
         </p>
       )}
 
@@ -731,12 +821,16 @@ export default function UploadPage() {
                 >
                   {selectableDatasets.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name} · {item.image_count} image(s)
+                      {item.name} ·{" "}
+                      {item.source_type === "video"
+                        ? "video capture"
+                        : `${item.image_count} image(s)`}
                     </option>
                   ))}
                 </select>
                 <span className="mt-1 block text-xs text-gray-500">
-                  The run trains on this dataset's stored images.
+                  The run trains on this dataset's images, or on frames extracted from its
+                  video.
                 </span>
               </label>
             )}

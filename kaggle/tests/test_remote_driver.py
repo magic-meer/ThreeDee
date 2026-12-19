@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -100,3 +101,112 @@ def test_bundle_zip_with_escaping_member_is_rejected(tmp_path: Path, member: str
 
     assert not (tmp_path / "evil.txt").exists()
     assert not (destination.parent / "evil.txt").exists()
+
+
+def _video_dataset(tmp_path: Path, name: str = "clip.mp4") -> Path:
+    dataset = tmp_path / "input" / "video-dataset"
+    (dataset / "video").mkdir(parents=True)
+    (dataset / "video" / name).write_bytes(b"fake video bytes")
+    (dataset / "config.json").write_text(
+        json.dumps({**CONFIG, "source_type": "video"}), encoding="utf-8"
+    )
+    return dataset
+
+
+def test_video_config_and_dataset_videos(tmp_path: Path) -> None:
+    dataset = _video_dataset(tmp_path)
+
+    config = driver.load_config(dataset)
+
+    assert config["source_type"] == "video"
+    assert [path.name for path in driver.dataset_videos(dataset)] == ["clip.mp4"]
+
+
+def test_unknown_source_type_is_rejected(tmp_path: Path) -> None:
+    dataset = _video_dataset(tmp_path)
+    (dataset / "config.json").write_text(
+        json.dumps({**CONFIG, "source_type": "audio"}), encoding="utf-8"
+    )
+
+    with pytest.raises(driver.RemoteError, match="source_type"):
+        driver.load_config(dataset)
+
+
+def test_video_capture_extracts_frames_before_prepare(tmp_path: Path, monkeypatch) -> None:
+    dataset = _video_dataset(tmp_path)
+    work = tmp_path / "work"
+    calls: list[tuple] = []
+
+    def fake_extract(video_path, output_dir, max_frames=driver.MAX_VIDEO_FRAMES, fps=driver.VIDEO_FPS):
+        calls.append(("extract", Path(video_path).name, max_frames))
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        for index in range(1, 4):
+            (output / f"f_{index:05d}.jpg").write_bytes(b"jpeg")
+        return 3
+
+    def fake_prepare(source_images, dest_images, stride, max_side):
+        calls.append(("prepare", [path.name for path in source_images], stride, max_side))
+
+    monkeypatch.setattr(driver, "extract_video_frames", fake_extract)
+    monkeypatch.setattr(driver, "prepare_images", fake_prepare)
+
+    config = driver.load_config(dataset)
+    frames, summary = driver.resolve_source_images(dataset, config, work)
+    driver.prepare_images(frames, work / "data" / "images", config["stride"], config["max_side"])
+
+    assert calls == [
+        ("extract", "clip.mp4", driver.MAX_VIDEO_FRAMES),
+        ("prepare", ["f_00001.jpg", "f_00002.jpg", "f_00003.jpg"], 1, 800),
+    ]
+    assert summary == {
+        "source_type": "video",
+        "video": "clip.mp4",
+        "frames_extracted": 3,
+        "max_frames": driver.MAX_VIDEO_FRAMES,
+    }
+
+    # The driver re-executes under the GPU venv: the second pass reuses the frames.
+    again, again_summary = driver.resolve_source_images(dataset, config, work)
+    assert [path.name for path in again] == ["f_00001.jpg", "f_00002.jpg", "f_00003.jpg"]
+    assert again_summary == summary
+    assert [call for call in calls if call[0] == "extract"] == [
+        ("extract", "clip.mp4", driver.MAX_VIDEO_FRAMES)
+    ]
+
+
+def test_extract_video_frames_builds_argv_and_applies_cap(tmp_path: Path, monkeypatch) -> None:
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    captured = {}
+
+    def fake_run(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        out = Path(command[-1]).parent
+        for index in (1, 2):
+            (out / f"f_{index:05d}.jpg").write_bytes(b"jpeg")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(driver.shutil, "which", lambda name: "/usr/bin/ffmpeg")
+    monkeypatch.setattr(driver.subprocess, "run", fake_run)
+
+    count = driver.extract_video_frames(video, tmp_path / "frames", max_frames=7, fps=2)
+
+    assert count == 2
+    command = captured["command"]
+    assert command[0] == "/usr/bin/ffmpeg"
+    assert command[command.index("-i") + 1] == str(video)
+    assert command[command.index("-vf") + 1] == "fps=2"
+    assert command[command.index("-frames:v") + 1] == "7"
+    assert command[-1].endswith("f_%05d.jpg")
+    assert captured["kwargs"]["shell"] is False
+
+
+def test_extract_video_frames_without_ffmpeg_fails_clearly(tmp_path: Path, monkeypatch) -> None:
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"video")
+    monkeypatch.setattr(driver.shutil, "which", lambda name: None)
+
+    with pytest.raises(driver.RemoteError, match="ffmpeg"):
+        driver.extract_video_frames(video, tmp_path / "frames")

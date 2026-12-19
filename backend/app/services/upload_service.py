@@ -13,11 +13,20 @@ from typing import Any, Iterable, Protocol
 from PIL import Image
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 _MAGIC_BY_EXTENSION = {
     ".png": "png",
     ".jpg": "jpeg",
     ".jpeg": "jpeg",
     ".webp": "webp",
+}
+_VIDEO_CONTAINER_BY_EXTENSION = {
+    ".mp4": "isobmff",
+    ".mov": "isobmff",
+    ".m4v": "isobmff",
+    ".avi": "avi",
+    ".mkv": "ebml",
+    ".webm": "ebml",
 }
 _CHUNK_SIZE = 1024 * 1024
 _SAFE_DATASET_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -112,6 +121,16 @@ def _detect_image_kind(header: bytes) -> str | None:
     return None
 
 
+def _detect_video_container(header: bytes) -> str | None:
+    if len(header) >= 8 and header[4:8] == b"ftyp":
+        return "isobmff"
+    if header.startswith(b"\x1aE\xdf\xa3"):
+        return "ebml"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"AVI ":
+        return "avi"
+    return None
+
+
 def _image_dimensions(path: Path) -> tuple[int, int]:
     """Fully decode an image, returning (width, height) or raising UploadError."""
     try:
@@ -144,6 +163,18 @@ def _count_images(directory: Path) -> int:
     )
 
 
+def _count_videos(directory: Path) -> int:
+    if not directory.is_dir():
+        return 0
+    return sum(
+        1
+        for path in directory.iterdir()
+        if not path.is_symlink()
+        and path.is_file()
+        and path.suffix.lower() in VIDEO_EXTENSIONS
+    )
+
+
 def _reserve_target(directory: Path, filename: str) -> Path:
     """Atomically reserve a free target name; never writes through a symlink."""
     candidate = directory / filename
@@ -163,13 +194,22 @@ def _reserve_target(directory: Path, filename: str) -> Path:
 
 
 async def _store_one(
-    upload: UploadFileLike, directory: Path, limit: int, batch_remaining: int
+    upload: UploadFileLike,
+    directory: Path,
+    limit: int,
+    batch_remaining: int,
+    kind: str = "image",
 ) -> dict[str, Any]:
     filename = sanitize_filename(upload.filename)
     suffix = Path(filename).suffix.lower()
-    expected = _MAGIC_BY_EXTENSION.get(suffix)
-    if expected is None:
-        raise UploadError(f"Unsupported image type: {filename}")
+    if kind == "video":
+        expected = _VIDEO_CONTAINER_BY_EXTENSION.get(suffix)
+        if expected is None:
+            raise UploadError(f"Unsupported video type: {filename}")
+    else:
+        expected = _MAGIC_BY_EXTENSION.get(suffix)
+        if expected is None:
+            raise UploadError(f"Unsupported image type: {filename}")
 
     target = _reserve_target(directory, filename)
     stored_name = target.name
@@ -186,7 +226,12 @@ async def _store_one(
                 if not chunk:
                     break
                 if first_chunk:
-                    if _detect_image_kind(chunk[:32]) != expected:
+                    detected = (
+                        _detect_video_container(chunk[:32])
+                        if kind == "video"
+                        else _detect_image_kind(chunk[:32])
+                    )
+                    if detected != expected:
                         raise UploadError(
                             f"{filename}: file content does not match the {suffix} extension"
                         )
@@ -210,7 +255,10 @@ async def _store_one(
                     raise
         if total == 0:
             raise UploadError(f"{filename}: empty file")
-        dimensions = _image_dimensions(temp_path)
+        if kind == "video":
+            width, height = None, None
+        else:
+            width, height = _image_dimensions(temp_path)
         os.replace(temp_path, target)
         committed = True
         temp_path = None
@@ -228,8 +276,8 @@ async def _store_one(
     return {
         "filename": stored_name,
         "size_bytes": total,
-        "width": dimensions[0],
-        "height": dimensions[1],
+        "width": width,
+        "height": height,
     }
 
 
@@ -242,6 +290,11 @@ class UploadService:
         if not uploads:
             raise UploadError("No files were uploaded")
         directory = dataset_dir(dataset_id)
+        if _count_videos(directory) > 0:
+            raise UploadError(
+                "Dataset already contains a video; a dataset is either images or one video",
+                status_code=409,
+            )
         limit = max_upload_bytes()
         max_images = max_images_per_dataset()
         existing = _count_images(directory)
@@ -291,6 +344,76 @@ class UploadService:
             "height": uniform[1] if uniform else None,
         }
 
+    async def store_video(
+        self, dataset_id: str, files: Iterable[UploadFileLike]
+    ) -> dict[str, Any]:
+        """Validate and store a single video with the same atomic guarantees."""
+        uploads = list(files)
+        if len(uploads) != 1:
+            raise UploadError("Upload exactly one video file")
+        directory = dataset_dir(dataset_id)
+        if _count_images(directory) > 0:
+            raise UploadError(
+                "Dataset already contains images; a dataset is either images or one video",
+                status_code=409,
+            )
+        if _count_videos(directory) > 0:
+            raise UploadError(
+                "Dataset already contains a video; one video per dataset", status_code=409
+            )
+        created_directory = not directory.exists()
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            free = shutil.disk_usage(directory).free
+            if free <= _DISK_RESERVE_BYTES:
+                raise UploadError(
+                    f"Insufficient disk space: {free} bytes free", status_code=507
+                )
+            batch_limit = min(max_batch_bytes(), free - _DISK_RESERVE_BYTES)
+            item = await _store_one(
+                uploads[0], directory, max_upload_bytes(), batch_limit, kind="video"
+            )
+        except BaseException:
+            if created_directory and directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+            raise
+        return {
+            "dataset_id": dataset_id,
+            "storage_path": str(directory),
+            "uploaded": 1,
+            "image_count": 0,
+            "files": [item],
+            "width": None,
+            "height": None,
+            "kind": "video",
+        }
+
+    async def store_files(
+        self, dataset_id: str, files: Iterable[UploadFileLike]
+    ) -> dict[str, Any]:
+        """Route one batch to the image or video path; a dataset holds one or the other."""
+        uploads = list(files)
+        if not uploads:
+            raise UploadError("No files were uploaded")
+        kinds: set[str] = set()
+        for upload in uploads:
+            suffix = Path(sanitize_filename(upload.filename)).suffix.lower()
+            if suffix in IMAGE_EXTENSIONS:
+                kinds.add("images")
+            elif suffix in VIDEO_EXTENSIONS:
+                kinds.add("video")
+            else:
+                raise UploadError(f"Unsupported file type: {upload.filename}")
+        if len(kinds) > 1:
+            raise UploadError(
+                "A dataset is either images or one video, not both", status_code=409
+            )
+        if kinds == {"video"}:
+            return await self.store_video(dataset_id, uploads)
+        result = await self.store_images(dataset_id, uploads)
+        result["kind"] = "images"
+        return result
+
 
 def build_manifest(
     dataset_id: str,
@@ -307,24 +430,29 @@ def build_manifest(
             directory = stored
 
     images: list[dict[str, Any]] = []
+    videos: list[dict[str, Any]] = []
     total_bytes = 0
     if directory.is_dir():
         for path in sorted(directory.iterdir()):
-            if (
-                path.is_symlink()
-                or not path.is_file()
-                or path.suffix.lower() not in IMAGE_EXTENSIONS
-            ):
+            if path.is_symlink() or not path.is_file():
+                continue
+            suffix = path.suffix.lower()
+            if suffix not in IMAGE_EXTENSIONS and suffix not in VIDEO_EXTENSIONS:
                 continue
             size = path.stat().st_size
             total_bytes += size
-            images.append({"filename": path.name, "size_bytes": size})
+            if suffix in VIDEO_EXTENSIONS:
+                videos.append({"filename": path.name, "size_bytes": size})
+            else:
+                images.append({"filename": path.name, "size_bytes": size})
 
     return {
         "dataset_id": dataset_id,
         "source_type": source_type,
         "status": status,
         "image_count": len(images),
+        "video_count": len(videos),
         "total_bytes": total_bytes,
         "images": images,
+        "videos": videos,
     }
