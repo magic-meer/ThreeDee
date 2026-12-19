@@ -31,6 +31,12 @@ def db_url(tmp_path):
     return url
 
 
+@pytest.fixture(autouse=True)
+def datasets_root_env(tmp_path, monkeypatch):
+    # The Kaggle dataset cache lives under DATASETS_ROOT; keep it out of the repo.
+    monkeypatch.setenv("DATASETS_ROOT", str(tmp_path / "datasets"))
+
+
 @pytest.fixture
 def kaggle_env(monkeypatch):
     monkeypatch.setenv("KAGGLE_USERNAME", "alice")
@@ -73,6 +79,7 @@ class FakeKaggleClient:
         self.dataset_status_error: Exception | None = None
         self.datasets: list[tuple[str, Path]] = []
         self.kernels: list[Path] = []
+        self.kernel_metadatas: list[dict] = []
         self.status_calls: list[str] = []
         self.bundle_members: list[str] = []
         self.bundle_config: dict | None = None
@@ -104,6 +111,7 @@ class FakeKaggleClient:
         folder = Path(kernel_dir)
         self.kernels.append(folder)
         self.kernel_metadata = json.loads((folder / "kernel-metadata.json").read_text(encoding="utf-8"))
+        self.kernel_metadatas.append(self.kernel_metadata)
         assert (folder / "driver.py").is_file()
         return self.kernel_metadata["id"]
 
@@ -163,8 +171,15 @@ def _seed_dataset(storage_path: Path) -> tuple[str, str]:
         session.close()
 
 
-def _enqueue(queue: JobQueue, tmp_path: Path, dataset_dir: Path, config: dict, method="nerfacto") -> dict:
-    project_id, dataset_id = _seed_dataset(dataset_dir)
+def _enqueue(
+    queue: JobQueue,
+    tmp_path: Path,
+    dataset_dir: Path,
+    config: dict,
+    method="nerfacto",
+    dataset: tuple[str, str] | None = None,
+) -> dict:
+    project_id, dataset_id = dataset or _seed_dataset(dataset_dir)
     run_id = f"run-{uuid.uuid4().hex[:8]}"
     return queue.enqueue(
         run_id=run_id,
@@ -454,9 +469,88 @@ def test_kaggle_waits_for_dataset_ready_before_pushing(db_url, kaggle_env, tmp_p
 
     stored = queue.get_run(run["id"])
     assert stored["status"] == "COMPLETED", stored.get("error_json")
-    expected_ref = "alice/" + dataset_slug(run["id"])
+    expected_ref = "alice/" + dataset_slug(run["dataset_id"])
     assert fake.dataset_status_calls == [expected_ref, expected_ref]
     assert fake.kernels  # pushed only after the dataset was ready
+
+
+def _cache_path(tmp_path: Path, dataset_id: str) -> Path:
+    return tmp_path / "datasets" / dataset_id / "kaggle_dataset.json"
+
+
+def _read_cache(tmp_path: Path, dataset_id: str) -> dict:
+    return json.loads(_cache_path(tmp_path, dataset_id).read_text(encoding="utf-8"))
+
+
+def test_dataset_uploaded_once_and_reused_by_later_runs(db_url, kaggle_env, tmp_path):
+    capture = _capture_dir(tmp_path)
+    dataset = _seed_dataset(capture)
+    queue = JobQueue("worker-kaggle")
+    for _ in range(2):
+        _enqueue(queue, tmp_path, capture, {"execution_target": "kaggle"}, dataset=dataset)
+    fake = FakeKaggleClient(
+        statuses=["COMPLETE"], output_files={"result_manifest.json": json.dumps(_manifest())}
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+    assert worker.run_once() is True
+
+    slug = dataset_slug(dataset[1])
+    # One upload for the app dataset; both kernels mount the same remote ref.
+    assert [item[0] for item in fake.datasets] == [slug]
+    assert [meta["dataset_sources"] for meta in fake.kernel_metadatas] == [
+        [f"alice/{slug}"],
+        [f"alice/{slug}"],
+    ]
+    # Only the run that uploaded waits for the dataset to be ready.
+    assert fake.dataset_status_calls == [f"alice/{slug}"]
+    cache = _read_cache(tmp_path, dataset[1])
+    assert cache["ref"] == f"alice/{slug}"
+    assert re.fullmatch(r"[0-9a-f]{64}", cache["sha256"])
+    assert cache["updated_at"]
+
+
+def test_changed_dataset_content_uploads_a_new_version(db_url, kaggle_env, tmp_path):
+    capture = _capture_dir(tmp_path)
+    dataset = _seed_dataset(capture)
+    queue = JobQueue("worker-kaggle")
+    _enqueue(queue, tmp_path, capture, {"execution_target": "kaggle"}, dataset=dataset)
+    fake = FakeKaggleClient(
+        statuses=["COMPLETE"], output_files={"result_manifest.json": json.dumps(_manifest())}
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+    first_sha = _read_cache(tmp_path, dataset[1])["sha256"]
+
+    (capture / "frame_0003.jpg").write_bytes(b"jpeg-3")
+    _enqueue(queue, tmp_path, capture, {"execution_target": "kaggle"}, dataset=dataset)
+    assert worker.run_once() is True
+
+    # Same slug, a new version: the bundle content changed.
+    assert [item[0] for item in fake.datasets] == [dataset_slug(dataset[1])] * 2
+    assert _read_cache(tmp_path, dataset[1])["sha256"] != first_sha
+
+
+def test_corrupt_dataset_cache_uploads_again(db_url, kaggle_env, tmp_path):
+    capture = _capture_dir(tmp_path)
+    dataset = _seed_dataset(capture)
+    queue = JobQueue("worker-kaggle")
+    _enqueue(queue, tmp_path, capture, {"execution_target": "kaggle"}, dataset=dataset)
+    fake = FakeKaggleClient(
+        statuses=["COMPLETE"], output_files={"result_manifest.json": json.dumps(_manifest())}
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+    _cache_path(tmp_path, dataset[1]).write_text("{not json", encoding="utf-8")
+
+    _enqueue(queue, tmp_path, capture, {"execution_target": "kaggle"}, dataset=dataset)
+    assert worker.run_once() is True
+
+    assert len(fake.datasets) == 2
+    assert _read_cache(tmp_path, dataset[1])["ref"] == f"alice/{dataset_slug(dataset[1])}"
 
 
 class FlakyKaggleClient(FakeKaggleClient):

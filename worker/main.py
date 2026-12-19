@@ -27,6 +27,7 @@ from worker.kaggle_runner import (
     KaggleRunError,
     build_bundle,
     build_kernel_dir,
+    bundle_sha256,
     copy_output_bundle,
     dataset_ready_fallback,
     dataset_ready_timeout,
@@ -34,6 +35,8 @@ from worker.kaggle_runner import (
     kaggle_config,
     persist_run_records,
     poll_seconds,
+    read_dataset_cache,
+    write_dataset_cache,
     write_failure_manifest,
 )
 from worker.queue import JobQueue
@@ -533,67 +536,79 @@ class Worker:
                     run, "uploading_bundle", build_bundle, dataset_path, driver_config, bundle_dir
                 )
                 log(f"bundle: {image_count} image(s) + config.json from {dataset_path}")
-                self._report(run, "uploading_dataset", started)
-                upload_state: dict[str, Any] = {"stage": "uploading_dataset"}
+                digest = bundle_sha256(bundle_dir)
+                cached = read_dataset_cache(run["dataset_id"])
+                if cached is not None and cached["sha256"] == digest:
+                    # Same app dataset, same bytes: the remote version is current.
+                    dataset_ref = cached["ref"]
+                    log(f"dataset unchanged; reusing {dataset_ref}")
+                else:
+                    self._report(run, "uploading_dataset", started)
+                    upload_state: dict[str, Any] = {"stage": "uploading_dataset"}
 
-                def on_upload_progress(fields: dict[str, Any]) -> None:
-                    upload_state.update(fields)
-                    upload_state["elapsed_seconds"] = round(time.monotonic() - started, 1)
-                    self.queue.heartbeat(run["id"], dict(upload_state))
+                    def on_upload_progress(fields: dict[str, Any]) -> None:
+                        upload_state.update(fields)
+                        upload_state["elapsed_seconds"] = round(time.monotonic() - started, 1)
+                        self.queue.heartbeat(run["id"], dict(upload_state))
 
-                tee = _UploadProgressTee(sys.stderr, on_upload_progress)
-                original_stderr = sys.stderr
-                sys.stderr = tee
-                try:
-                    dataset_ref = self._heartbeat_while(
-                        run, "uploading_dataset", client.ensure_dataset, dataset_slug(run["id"]), bundle_dir
-                    )
-                finally:
-                    sys.stderr = original_stderr
-                log(f"dataset uploaded: {dataset_ref}")
-
-                # Kaggle processes a dataset version asynchronously; the kernel
-                # must not be pushed before it is mounted.
-                ready_deadline = time.monotonic() + dataset_ready_timeout()
-                while True:
+                    tee = _UploadProgressTee(sys.stderr, on_upload_progress)
+                    original_stderr = sys.stderr
+                    sys.stderr = tee
                     try:
-                        dataset_state = str(client.dataset_status(dataset_ref)).strip().lower() or "unknown"
-                    except Exception as exc:  # e.g. 403: the token may not allow the status call
-                        fallback = dataset_ready_fallback()
-                        log(
-                            f"dataset status unavailable ({type(exc).__name__}); "
-                            f"waiting {fallback:.0f}s before pushing the kernel"
+                        dataset_ref = self._heartbeat_while(
+                            run,
+                            "uploading_dataset",
+                            client.ensure_dataset,
+                            dataset_slug(run["dataset_id"]),
+                            bundle_dir,
                         )
+                    finally:
+                        sys.stderr = original_stderr
+                    write_dataset_cache(run["dataset_id"], dataset_ref, digest)
+                    log(f"dataset uploaded: {dataset_ref}")
+
+                    # Kaggle processes a dataset version asynchronously; the kernel
+                    # must not be pushed before it is mounted.
+                    ready_deadline = time.monotonic() + dataset_ready_timeout()
+                    while True:
+                        try:
+                            dataset_state = str(client.dataset_status(dataset_ref)).strip().lower() or "unknown"
+                        except Exception as exc:  # e.g. 403: the token may not allow the status call
+                            fallback = dataset_ready_fallback()
+                            log(
+                                f"dataset status unavailable ({type(exc).__name__}); "
+                                f"waiting {fallback:.0f}s before pushing the kernel"
+                            )
+                            progress = {
+                                "stage": "waiting_dataset_ready",
+                                "dataset_status": "unavailable",
+                                "detail": str(exc)[:200],
+                                "elapsed_seconds": round(time.monotonic() - started, 1),
+                            }
+                            if not self._wait(run, progress, fallback):
+                                return fail("LEASE_LOST", "lease lost while waiting for the dataset to be ready")
+                            break
+                        if dataset_state == "ready":
+                            break
+                        if dataset_state in DATASET_FAILED_STATUSES:
+                            return fail(
+                                "KAGGLE_DATASET_ERROR",
+                                f"Kaggle dataset {dataset_ref} processing failed (status {dataset_state!r})",
+                            )
+                        if time.monotonic() >= ready_deadline:
+                            return fail(
+                                "KAGGLE_DATASET_NOT_READY",
+                                f"Kaggle dataset {dataset_ref} was not ready after "
+                                f"{dataset_ready_timeout():.0f}s (status {dataset_state!r})",
+                            )
                         progress = {
                             "stage": "waiting_dataset_ready",
-                            "dataset_status": "unavailable",
-                            "detail": str(exc)[:200],
+                            "dataset_status": dataset_state,
                             "elapsed_seconds": round(time.monotonic() - started, 1),
                         }
-                        if not self._wait(run, progress, fallback):
+                        if not self._wait(run, progress, DATASET_READY_POLL_SECONDS):
                             return fail("LEASE_LOST", "lease lost while waiting for the dataset to be ready")
-                        break
-                    if dataset_state == "ready":
-                        break
-                    if dataset_state in DATASET_FAILED_STATUSES:
-                        return fail(
-                            "KAGGLE_DATASET_ERROR",
-                            f"Kaggle dataset {dataset_ref} processing failed (status {dataset_state!r})",
-                        )
-                    if time.monotonic() >= ready_deadline:
-                        return fail(
-                            "KAGGLE_DATASET_NOT_READY",
-                            f"Kaggle dataset {dataset_ref} was not ready after "
-                            f"{dataset_ready_timeout():.0f}s (status {dataset_state!r})",
-                        )
-                    progress = {
-                        "stage": "waiting_dataset_ready",
-                        "dataset_status": dataset_state,
-                        "elapsed_seconds": round(time.monotonic() - started, 1),
-                    }
-                    if not self._wait(run, progress, DATASET_READY_POLL_SECONDS):
-                        return fail("LEASE_LOST", "lease lost while waiting for the dataset to be ready")
-                log(f"dataset ready: {dataset_ref}")
+                    log(f"dataset ready: {dataset_ref}")
                 kernel_ref = build_kernel_dir(
                     kernel_dir,
                     username=kaggle_username(),

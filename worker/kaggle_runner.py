@@ -26,6 +26,7 @@ from typing import Any
 from backend.app.api.routes.runs import _import_artifacts, _import_metrics, _max_import_bytes
 from backend.app.db.models import Artifact, Metric
 from backend.app.db.session import get_session
+from backend.app.services.upload_service import datasets_root
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REMOTE_DIR = REPO_ROOT / "kaggle" / "remote"
@@ -34,6 +35,8 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 KERNEL_METADATA_FILE = "kernel-metadata.json"
 RESULT_MANIFEST_FILE = "result_manifest.json"
 BUNDLE_ARCHIVE_FILE = "bundle.zip"
+# Remote dataset ref cached next to the app dataset, keyed by the bundle's hash.
+KAGGLE_DATASET_CACHE_FILE = "kaggle_dataset.json"
 # Fixed zip metadata so identical captures produce identical archives.
 ARCHIVE_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 DEFAULT_POLL_SECONDS = 60.0
@@ -202,8 +205,43 @@ def run_slug(prefix: str, run_id: str, limit: int = SLUG_LIMIT) -> str:
     return f"{head}-{digest}"
 
 
-def dataset_slug(run_id: str) -> str:
-    return run_slug("threedee-data", run_id)
+def dataset_slug(dataset_id: str) -> str:
+    """Kaggle dataset slug for an app dataset: stable across every run on it."""
+    return run_slug("threedee-data", dataset_id)
+
+
+def dataset_cache_path(dataset_id: str) -> Path:
+    return datasets_root() / dataset_id / KAGGLE_DATASET_CACHE_FILE
+
+
+def bundle_sha256(bundle_dir: Path) -> str:
+    """SHA-256 of the produced ``bundle.zip``, in chunks."""
+    digest = hashlib.sha256()
+    with (bundle_dir / BUNDLE_ARCHIVE_FILE).open("rb") as handle:
+        for chunk in iter(lambda: handle.read(COPY_CHUNK), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_dataset_cache(dataset_id: str) -> dict[str, str] | None:
+    """The cached remote ref, or None when the cache is missing or corrupt."""
+    try:
+        data = json.loads(dataset_cache_path(dataset_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    ref, sha256 = data.get("ref"), data.get("sha256")
+    if not isinstance(ref, str) or not ref or not isinstance(sha256, str) or not sha256:
+        return None
+    return {"ref": ref, "sha256": sha256}
+
+
+def write_dataset_cache(dataset_id: str, ref: str, sha256: str) -> None:
+    _write_json(
+        dataset_cache_path(dataset_id),
+        {"ref": ref, "sha256": sha256, "updated_at": _now_iso()},
+    )
 
 
 def build_kernel_dir(
