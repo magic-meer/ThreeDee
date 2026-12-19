@@ -1,12 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { createProject, errorMessage, listProjects } from "../lib/api";
-import type { Project } from "../lib/api";
+import { createProject, errorMessage, listProjects, listRuns } from "../lib/api";
+import type { Project, Run } from "../lib/api";
+import { formatDate } from "../lib/format";
+
+interface ProjectActivity {
+  runs: number;
+  last: string | null;
+}
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const [projects, setProjects] = useState<Project[]>([]);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [runsFailed, setRunsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,20 +26,32 @@ export default function Dashboard() {
 
   useEffect(() => {
     let cancelled = false;
-    listProjects()
-      .then((next) => {
-        if (!cancelled) setProjects(next);
-      })
-      .catch((err) => {
-        if (!cancelled) setError(errorMessage(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    // A failed runs fetch only blanks the run columns; the project list still renders.
+    Promise.allSettled([listProjects(), listRuns()]).then(([projectsResult, runsResult]) => {
+      if (cancelled) return;
+      if (projectsResult.status === "fulfilled") setProjects(projectsResult.value);
+      else setError(errorMessage(projectsResult.reason));
+      if (runsResult.status === "fulfilled") setRuns(runsResult.value);
+      else setRunsFailed(true);
+      setLoading(false);
+    });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const activity = useMemo(() => {
+    const map = new Map<string, ProjectActivity>();
+    for (const run of runs) {
+      const entry = map.get(run.project_id) ?? { runs: 0, last: null };
+      entry.runs += 1;
+      if (run.created_at && (!entry.last || run.created_at > entry.last)) {
+        entry.last = run.created_at;
+      }
+      map.set(run.project_id, entry);
+    }
+    return map;
+  }, [runs]);
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
@@ -59,96 +79,125 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl p-6">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-bold">Projects</h1>
+    <div className="flex flex-col lg:h-full lg:min-h-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 bg-white px-4 py-2">
+        <div className="flex items-baseline gap-2">
+          <h1 className="text-base font-semibold">Projects</h1>
+          <span className="font-mono text-xs text-neutral-500">{projects.length} total</span>
+        </div>
         {!showForm && (
-          <button
-            type="button"
-            onClick={() => setShowForm(true)}
-            className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700"
-          >
+          <button type="button" onClick={() => setShowForm(true)} className="btn-primary">
             New project
           </button>
         )}
       </div>
 
       {showForm && (
-        <form onSubmit={handleCreate} className="mb-4 rounded border border-gray-200 p-4">
-          <h2 className="mb-3 font-semibold">Create project</h2>
-          <div className="flex flex-col gap-3">
-            <label className="text-sm">
-              <span className="mb-1 block font-medium">Name (required)</span>
+        <form onSubmit={handleCreate} className="border-b border-neutral-200 bg-neutral-50 px-4 py-3">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="text-xs">
+              <span className="mb-1 block font-medium text-neutral-600">Name (required)</span>
               <input
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="e.g. Kitchen scan"
                 autoFocus
-                className="w-full rounded border border-gray-300 px-3 py-1.5"
+                className="field w-full"
               />
             </label>
-            <label className="text-sm">
-              <span className="mb-1 block font-medium">Description (optional)</span>
+            <label className="text-xs">
+              <span className="mb-1 block font-medium text-neutral-600">Description (optional)</span>
               <input
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
                 placeholder="What is being captured?"
-                className="w-full rounded border border-gray-300 px-3 py-1.5"
+                className="field w-full"
               />
             </label>
           </div>
           {createError && (
-            <p className="mt-3 rounded border border-red-300 bg-red-50 p-2 text-sm text-red-700">
+            <p className="mt-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
               Could not create the project: {createError}
             </p>
           )}
-          <div className="mt-3 flex items-center gap-2">
-            <button
-              type="submit"
-              disabled={creating || !name.trim()}
-              className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
-            >
+          <div className="mt-2 flex items-center gap-2">
+            <button type="submit" disabled={creating || !name.trim()} className="btn-primary">
               {creating ? "Creating…" : "Create project"}
             </button>
-            <button
-              type="button"
-              onClick={closeForm}
-              disabled={creating}
-              className="rounded border border-gray-300 px-4 py-2 text-sm hover:bg-gray-100 disabled:opacity-50"
-            >
+            <button type="button" onClick={closeForm} disabled={creating} className="btn">
               Cancel
             </button>
           </div>
         </form>
       )}
 
-      {loading && <p className="text-gray-600">Loading projects…</p>}
+      {loading && <p className="p-4 text-sm text-neutral-600">Loading projects…</p>}
 
       {error && (
-        <p className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+        <p className="m-4 rounded-sm border border-red-300 bg-red-50 p-2 text-sm text-red-700">
           Could not load projects: {error}
         </p>
       )}
 
       {!loading && !error && projects.length === 0 && (
-        <p className="rounded border border-gray-200 p-4 text-gray-600">
+        <p className="m-4 rounded-sm border border-dashed border-neutral-300 p-6 text-center text-sm text-neutral-600">
           No projects yet. Create one to start capturing a scene.
         </p>
       )}
 
-      <ul className="space-y-2">
-        {projects.map((project) => (
-          <li key={project.id} className="rounded border border-gray-200 p-3">
-            <Link to={`/projects/${project.id}`} className="font-semibold underline">
-              {project.name}
-            </Link>
-            {project.description && (
-              <p className="mt-1 text-sm text-gray-600">{project.description}</p>
-            )}
-            <p className="mt-1 font-mono text-xs text-gray-500">{project.id}</p>
-          </li>
-        ))}
-      </ul>
+      {projects.length > 0 && (
+        <div className="min-h-0 flex-1 overflow-auto">
+          <table className="w-full min-w-[520px] text-left text-xs">
+            <thead className="sticky top-0 z-10 border-b border-neutral-200 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
+              <tr>
+                <th className="px-4 py-2 font-medium">Project</th>
+                <th className="px-4 py-2 font-medium">Description</th>
+                <th className="px-4 py-2 text-right font-medium">Runs</th>
+                <th className="px-4 py-2 font-medium">Last activity</th>
+                <th className="hidden px-4 py-2 font-medium xl:table-cell">Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {projects.map((project) => {
+                const entry = activity.get(project.id);
+                return (
+                  <tr key={project.id} className="border-t border-neutral-100 hover:bg-neutral-50">
+                    <td className="px-4 py-2 align-top">
+                      <Link
+                        to={`/projects/${project.id}`}
+                        className="font-medium text-neutral-900 hover:underline"
+                      >
+                        {project.name}
+                      </Link>
+                      <div className="truncate font-mono text-[10px] text-neutral-400">
+                        {project.id}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2 align-top text-neutral-600">
+                      <div className="max-w-md truncate">
+                        {project.description || <span className="text-neutral-400">No description</span>}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2 text-right align-top font-mono tabular-nums">
+                      {runsFailed ? <span className="text-neutral-400">—</span> : (entry?.runs ?? 0)}
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2 align-top font-mono text-[11px] text-neutral-600">
+                      {entry?.last ? (
+                        formatDate(entry.last)
+                      ) : (
+                        <span className="text-neutral-400">No runs yet</span>
+                      )}
+                    </td>
+                    <td className="hidden whitespace-nowrap px-4 py-2 align-top font-mono text-[11px] text-neutral-600 xl:table-cell">
+                      {formatDate(project.created_at)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

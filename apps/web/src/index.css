@@ -1,3 +1,48 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    font-size: 14px;
+  }
+
+  body {
+    @apply bg-neutral-100 text-neutral-900 antialiased;
+  }
+
+  ::selection {
+    @apply bg-neutral-900 text-white;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: theme(colors.neutral.300) transparent;
+  }
+}
+
+@layer components {
+  .panel {
+    @apply rounded-sm border border-neutral-200 bg-white;
+  }
+
+  .panel-header {
+    @apply flex items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-1.5;
+  }
+
+  .panel-title {
+    @apply text-[11px] font-semibold uppercase tracking-wider text-neutral-500;
+  }
+
+  .btn {
+    @apply rounded-sm border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply rounded-sm border border-neutral-900 bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-neutral-700 disabled:opacity-50;
+  }
+
+  .field {
+    @apply rounded-sm border border-neutral-300 bg-white px-2 py-1 text-xs focus:border-neutral-500 focus:outline-none;
+  }
+}

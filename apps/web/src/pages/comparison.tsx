@@ -290,15 +290,15 @@ export default function ComparisonPage() {
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-6">
-      <h1 className="mb-2 text-2xl font-bold">Comparison</h1>
-      <p className="mb-4 text-sm text-gray-600">
+    <div className="p-3">
+      <h1 className="mb-1 text-base font-semibold">Comparison</h1>
+      <p className="mb-3 max-w-3xl text-xs text-neutral-600">
         Compare runs of one project side by side. Numbers are shown only when the engine actually
         recorded them; nothing here is estimated.
       </p>
 
-      <section className="rounded border border-gray-200 p-4">
-        <h2 className="mb-2 text-lg font-bold">Select runs</h2>
+      <section className="panel p-3">
+        <h2 className="mb-2 text-sm font-semibold">Select runs</h2>
         {projectsError ? (
           <p className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
             Projects unavailable: {projectsError}
@@ -390,8 +390,8 @@ export default function ComparisonPage() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
-        <h2 className="mb-2 text-lg font-bold">Side by side</h2>
+      <section className="panel mt-3 p-3">
+        <h2 className="mb-2 text-sm font-semibold">Side by side</h2>
         {selectedRuns.length === 0 ? (
           <p className="text-sm text-gray-600">
             Select runs above to see their recorded data side by side.
@@ -485,8 +485,8 @@ export default function ComparisonPage() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
-        <h2 className="mb-2 text-lg font-bold">Create comparison</h2>
+      <section className="panel mt-3 p-3">
+        <h2 className="mb-2 text-sm font-semibold">Create comparison</h2>
         <div className="flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-sm">
             <span className="text-gray-600">Title</span>
@@ -527,8 +527,8 @@ export default function ComparisonPage() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
-        <h2 className="mb-2 text-lg font-bold">Look up a comparison</h2>
+      <section className="panel mt-3 p-3">
+        <h2 className="mb-2 text-sm font-semibold">Look up a comparison</h2>
         <p className="mb-2 text-sm text-gray-600">
           The API serves comparisons by id only; it has no list endpoint.
         </p>
