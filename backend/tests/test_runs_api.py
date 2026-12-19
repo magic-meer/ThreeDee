@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -184,11 +185,15 @@ def test_artifacts_reports_real_files_and_missing(client, storage):
         session.close()
 
     body = client.get("/api/v1/runs/run-1/artifacts").json()
-    assert [item["relative_path"] for item in body["artifacts"]] == ["renders/frame.png"]
-    assert body["artifacts"][0]["size_bytes"] == len(b"png-bytes")
-    assert body["missing"] == [
-        {"relative_path": "checkpoints/model.ckpt", "reason": "missing"}
-    ]
+    by_path = {item["relative_path"]: item for item in body["artifacts"]}
+    assert set(by_path) == {"renders/frame.png", "checkpoints/model.ckpt"}
+    assert by_path["renders/frame.png"]["size_bytes"] == len(b"png-bytes")
+    assert by_path["renders/frame.png"]["cached"] is True
+    assert by_path["renders/frame.png"]["fetchable"] is False
+    assert by_path["checkpoints/model.ckpt"]["cached"] is False
+    assert by_path["checkpoints/model.ckpt"]["size_bytes"] is None
+    assert by_path["checkpoints/model.ckpt"]["fetchable"] is False
+    assert body["missing"] == []
     assert any("model.ckpt" in warning for warning in body["warnings"])
 
 
@@ -635,3 +640,188 @@ def test_artifacts_directory_reports_not_a_file(client, storage):
 
     body = client.get("/api/v1/runs/run-1/artifacts").json()
     assert body["missing"] == [{"relative_path": "renders", "reason": "not_a_file"}]
+
+
+class FakeKaggleClient:
+    """Stand-in for the Kaggle SDK client: records calls and writes fake output."""
+
+    calls: list[dict] = []
+    error: Exception | None = None
+    files: dict[str, bytes] = {}
+
+    @classmethod
+    def reset(cls) -> None:
+        cls.calls = []
+        cls.error = None
+        cls.files = {}
+
+    def __init__(self, api=None) -> None:
+        pass
+
+    def download_kernel_output(self, kernel_ref, dest_dir, file_pattern=None):
+        type(self).calls.append(
+            {"kernel_ref": kernel_ref, "dest_dir": str(dest_dir), "file_pattern": file_pattern}
+        )
+        if type(self).error is not None:
+            raise type(self).error
+        target = Path(dest_dir)
+        for relative, data in type(self).files.items():
+            path = target / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return sorted(str(path) for path in target.rglob("*") if path.is_file())
+
+
+@pytest.fixture
+def fake_kaggle(monkeypatch):
+    from backend.app.api.routes import runs as runs_module
+
+    FakeKaggleClient.reset()
+    monkeypatch.setattr(runs_module, "KaggleClient", FakeKaggleClient)
+    yield FakeKaggleClient
+    FakeKaggleClient.reset()
+
+
+def _seed_remote_run(
+    storage,
+    *,
+    kernel: str | None = "alice/threedee-remote-run-1",
+    relative: str = "exports/scene.ply",
+):
+    output = storage / "runs" / "run-1"
+    output.mkdir(parents=True, exist_ok=True)
+    manifest_path = output / "result_manifest.json"
+    manifest_path.write_text(
+        json.dumps({"artifacts": [{"kind": "render", "relative_path": relative}]}),
+        encoding="utf-8",
+    )
+    progress = {"stage": "importing"}
+    if kernel:
+        progress["kernel"] = kernel
+    _seed_run(
+        output_path=str(output),
+        manifest_path=str(manifest_path),
+        status="COMPLETED",
+        progress=progress,
+    )
+    return output
+
+
+def test_artifacts_report_cached_and_fetchable(client, storage):
+    output = storage / "runs" / "run-1"
+    cached = output / "exports" / "cached.ply"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(b"ply")
+    manifest_path = output / "result_manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "artifacts": [
+                    {"kind": "render", "relative_path": "exports/cached.ply"},
+                    {"kind": "render", "relative_path": "exports/remote.ply"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    _seed_run(
+        output_path=str(output),
+        manifest_path=str(manifest_path),
+        status="COMPLETED",
+        progress={"kernel": "alice/kernel"},
+    )
+
+    by_path = {
+        item["relative_path"]: item
+        for item in client.get("/api/v1/runs/run-1/artifacts").json()["artifacts"]
+    }
+    assert by_path["exports/cached.ply"]["cached"] is True
+    assert by_path["exports/cached.ply"]["fetchable"] is False
+    assert by_path["exports/remote.ply"]["cached"] is False
+    assert by_path["exports/remote.ply"]["fetchable"] is True
+
+
+def test_remote_artifact_without_kernel_is_not_fetchable(client, storage):
+    _seed_remote_run(storage, kernel=None)
+
+    artifact = client.get("/api/v1/runs/run-1/artifacts").json()["artifacts"][0]
+    assert artifact["cached"] is False
+    assert artifact["fetchable"] is False
+
+
+def test_fetch_artifact_downloads_from_kernel(client, storage, fake_kaggle):
+    output = _seed_remote_run(storage)
+    fake_kaggle.files = {"exports/scene.ply": b"ply-bytes"}
+
+    response = client.post("/api/v1/runs/run-1/artifacts/exports/scene.ply/fetch")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "cached",
+        "relative_path": "exports/scene.ply",
+        "size_bytes": len(b"ply-bytes"),
+    }
+    assert (output / "exports" / "scene.ply").read_bytes() == b"ply-bytes"
+    assert fake_kaggle.calls == [
+        {
+            "kernel_ref": "alice/threedee-remote-run-1",
+            "dest_dir": str(output),
+            "file_pattern": r"exports/scene\.ply",
+        }
+    ]
+    listed = client.get("/api/v1/runs/run-1/artifacts").json()["artifacts"][0]
+    assert listed["cached"] is True
+
+
+def test_fetch_artifact_already_cached_skips_kaggle(client, storage, fake_kaggle):
+    output = _seed_remote_run(storage)
+    (output / "exports").mkdir(parents=True)
+    (output / "exports" / "scene.ply").write_bytes(b"local")
+
+    response = client.post("/api/v1/runs/run-1/artifacts/exports/scene.ply/fetch")
+
+    assert response.status_code == 200
+    assert response.json()["size_bytes"] == len(b"local")
+    assert fake_kaggle.calls == []
+
+
+def test_fetch_artifact_without_kernel_conflicts(client, storage, fake_kaggle):
+    _seed_remote_run(storage, kernel=None)
+
+    response = client.post("/api/v1/runs/run-1/artifacts/exports/scene.ply/fetch")
+
+    assert response.status_code == 409
+    assert "kernel" in response.json()["detail"]
+    assert fake_kaggle.calls == []
+
+
+def test_fetch_artifact_kaggle_failure_is_bad_gateway(client, storage, fake_kaggle):
+    _seed_remote_run(storage)
+    fake_kaggle.error = RuntimeError("kaggle is down")
+
+    response = client.post("/api/v1/runs/run-1/artifacts/exports/scene.ply/fetch")
+
+    assert response.status_code == 502
+    assert "Kaggle fetch failed" in response.json()["detail"]
+    assert "kaggle is down" in response.json()["detail"]
+
+
+def test_fetch_unknown_artifact_404(client, storage, fake_kaggle):
+    _seed_remote_run(storage)
+
+    response = client.post("/api/v1/runs/run-1/artifacts/exports/other.ply/fetch")
+
+    assert response.status_code == 404
+    assert fake_kaggle.calls == []
+
+
+def test_fetch_artifact_rejects_traversal(client, storage, fake_kaggle):
+    secret = storage.parent / "secret.txt"
+    secret.write_text("do not serve", encoding="utf-8")
+    _seed_remote_run(storage)
+
+    response = client.post("/api/v1/runs/run-1/artifacts/%2E%2E%2Fsecret.txt/fetch")
+
+    assert response.status_code == 400
+    assert "do not serve" not in response.text
+    assert fake_kaggle.calls == []

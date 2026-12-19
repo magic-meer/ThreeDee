@@ -261,7 +261,9 @@ class KaggleClient:
             "failure": failure if isinstance(failure, str) and failure else None,
         }
 
-    def download_kernel_output(self, kernel_ref: str, dest_dir: str | Path) -> list[str]:
+    def download_kernel_output(
+        self, kernel_ref: str, dest_dir: str | Path, file_pattern: str | None = None
+    ) -> list[str]:
         """Download a kernel's output files; returns the files now on disk."""
         if not isinstance(kernel_ref, str) or not kernel_ref.strip():
             raise KaggleConfigError("A kernel reference is required")
@@ -270,6 +272,10 @@ class KaggleClient:
         # Kaggle saves the whole kernel working dir (venv, data) as output; pull
         # only the result files so the download stays small and fast.
         self._client().kernels_output(
-            kernel_ref, str(target), file_pattern=KERNEL_OUTPUT_PATTERN, force=True, quiet=True
+            kernel_ref,
+            str(target),
+            file_pattern=file_pattern or KERNEL_OUTPUT_PATTERN,
+            force=True,
+            quiet=True,
         )
         return sorted(str(path) for path in target.rglob("*") if path.is_file())

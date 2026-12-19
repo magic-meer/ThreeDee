@@ -125,6 +125,16 @@ export interface Artifact {
   size_bytes?: number | null;
   source?: string;
   created_at?: string | null;
+  /** The file is on disk in the run's output directory. Older servers omit it. */
+  cached?: boolean;
+  /** The file is missing locally but the run has a Kaggle kernel to fetch it from. */
+  fetchable?: boolean;
+}
+
+export interface FetchArtifactResult {
+  status: string;
+  relative_path: string;
+  size_bytes: number;
 }
 
 export interface RunLogs {
@@ -209,9 +219,23 @@ export function listDatasets(projectId: string): Promise<Dataset[]> {
   );
 }
 
-export function artifactDownloadUrl(runId: string, relativePath: string): string {
+function artifactPath(runId: string, relativePath: string): string {
   const encoded = relativePath.split("/").map(encodeURIComponent).join("/");
-  return `${API_PREFIX}/runs/${encodeURIComponent(runId)}/artifacts/${encoded}`;
+  return `/runs/${encodeURIComponent(runId)}/artifacts/${encoded}`;
+}
+
+export function artifactDownloadUrl(runId: string, relativePath: string): string {
+  return `${API_PREFIX}${artifactPath(runId, relativePath)}`;
+}
+
+/** Ask the backend to pull one remote artifact from the run's Kaggle kernel output. */
+export function fetchArtifact(
+  runId: string,
+  relativePath: string,
+): Promise<FetchArtifactResult> {
+  return request<FetchArtifactResult>(`${artifactPath(runId, relativePath)}/fetch`, {
+    method: "POST",
+  });
 }
 
 export function uploadDatasetFiles(datasetId: string, files: File[]): Promise<UploadResult> {

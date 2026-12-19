@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
+from backend.app.services.kaggle_executor import KaggleClient, _short_error
 
 router = APIRouter(tags=["runs"])
 
@@ -88,6 +89,15 @@ def _run_output_dir(run: Run) -> Path:
 def _manifest_path(run: Run) -> Path | None:
     raw = run.result_manifest_path or str(_run_output_dir(run) / "result_manifest.json")
     return _resolve_within_storage(raw)
+
+
+def _kernel_ref(run: Run) -> str | None:
+    """The Kaggle kernel this run executed on, as the worker reported it."""
+    progress = _json_column(run.progress_json, {})
+    if not isinstance(progress, dict):
+        return None
+    kernel = progress.get("kernel")
+    return kernel.strip() if isinstance(kernel, str) and kernel.strip() else None
 
 
 def _read_json_object(path: Path | None, warnings: list[str] | None = None) -> dict | None:
@@ -717,13 +727,18 @@ async def get_run_logs(
 
 @router.get("/runs/{run_id}/artifacts")
 async def list_artifacts(run_id: str) -> dict:
-    """List artifacts from the result manifest and the Artifact table, verified on disk."""
+    """List artifacts from the result manifest and the Artifact table, verified on disk.
+
+    Each artifact reports ``cached`` (the file is on disk) and ``fetchable``
+    (missing locally, but the run has a Kaggle kernel output to fetch it from).
+    """
     session = get_session()
     try:
         run = session.get(Run, run_id)
         if run is None:
             raise HTTPException(status_code=404, detail="Run not found")
         output_dir = _run_output_dir(run)
+        kernel_ref = _kernel_ref(run)
         warnings: list[str] = []
         manifest = _read_json_object(_manifest_path(run), warnings)
 
@@ -760,21 +775,26 @@ async def list_artifacts(run_id: str) -> dict:
                 warnings.append(f"{relative}: path escapes STORAGE_ROOT")
                 missing.append({"relative_path": relative, "reason": "outside_storage_root"})
                 continue
-            if not path.exists():
-                warnings.append(f"{relative}: missing on disk")
-                missing.append({"relative_path": relative, "reason": "missing"})
-                continue
-            if not path.is_file():
+            if path.exists() and not path.is_file():
                 warnings.append(f"{relative}: not a file")
                 missing.append({"relative_path": relative, "reason": "not_a_file"})
                 continue
+            cached = path.is_file()
+            if not cached:
+                warnings.append(f"{relative}: missing on disk")
             artifacts.append(
                 {
                     "kind": entry.get("kind"),
                     "relative_path": relative,
                     "mime_type": entry.get("mime_type"),
-                    "size_bytes": path.stat().st_size,
+                    "size_bytes": path.stat().st_size if cached else None,
                     "source": entry.get("source"),
+                    "cached": cached,
+                    "fetchable": (
+                        not cached
+                        and kernel_ref is not None
+                        and entry.get("source") == "manifest"
+                    ),
                 }
             )
         if manifest is None:
@@ -820,6 +840,62 @@ async def download_artifact(run_id: str, artifact_name: str) -> FileResponse:
             else ARTIFACT_MEDIA_TYPES.get(str(entry.get("kind")), DEFAULT_MEDIA_TYPE)
         )
         return FileResponse(path, media_type=media_type, filename=path.name)
+    finally:
+        session.close()
+
+
+@router.post("/runs/{run_id}/artifacts/{artifact_name:path}/fetch")
+def fetch_artifact(run_id: str, artifact_name: str) -> dict:
+    """Fetch one remote artifact from the run's Kaggle kernel output into the run dir."""
+    session = get_session()
+    try:
+        run = session.get(Run, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        _validate_artifact_name(artifact_name)
+        entry = next(
+            (
+                item
+                for item in _manifest_artifacts(run)
+                if item.get("relative_path") == artifact_name
+            ),
+            None,
+        )
+        if entry is None:
+            raise HTTPException(status_code=404, detail="Artifact not found for this run")
+        output_dir = _run_output_dir(run)
+        path = (output_dir / artifact_name).resolve()
+        if not path.is_relative_to(_storage_root()):
+            raise HTTPException(status_code=400, detail="Artifact path is outside STORAGE_ROOT")
+
+        def cached() -> dict:
+            return {
+                "status": "cached",
+                "relative_path": artifact_name,
+                "size_bytes": path.stat().st_size,
+            }
+
+        if path.is_file():
+            return cached()
+        kernel_ref = _kernel_ref(run)
+        if kernel_ref is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Run has no Kaggle kernel reference; the artifact cannot be fetched",
+            )
+        try:
+            KaggleClient().download_kernel_output(
+                kernel_ref, output_dir, file_pattern=re.escape(artifact_name)
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Kaggle fetch failed: {_short_error(exc)}"
+            ) from exc
+        if not path.is_file():
+            raise HTTPException(
+                status_code=502, detail=f"Kaggle output did not contain {artifact_name}"
+            )
+        return cached()
     finally:
         session.close()
 

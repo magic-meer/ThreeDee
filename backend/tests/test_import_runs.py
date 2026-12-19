@@ -141,6 +141,8 @@ def test_import_happy_path_copies_bundle_and_records_real_data(client, storage):
             "mime_type": "application/octet-stream",
             "size_bytes": len(PLY_BYTES),
             "source": "manifest",
+            "cached": True,
+            "fetchable": False,
         }
     ]
 
@@ -350,7 +352,18 @@ def test_import_missing_artifact_file_is_reported_not_registered(client, storage
     finally:
         session.close()
     body = client.get(f"/api/v1/runs/{run['id']}/artifacts").json()
-    assert body["missing"] == [{"relative_path": "splat.ply", "reason": "missing"}]
+    assert body["missing"] == []
+    assert body["artifacts"] == [
+        {
+            "kind": "gaussian_ply",
+            "relative_path": "splat.ply",
+            "mime_type": "application/octet-stream",
+            "size_bytes": None,
+            "source": "manifest",
+            "cached": False,
+            "fetchable": False,
+        }
+    ]
 
 
 def test_import_size_cap_aborts_and_cleans_up(client, storage, monkeypatch):

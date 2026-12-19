@@ -5,6 +5,7 @@ import {
   cancelRun,
   downloadArtifactWithProgress,
   errorMessage,
+  fetchArtifact,
   getRun,
   getRunArtifacts,
   getRunLogs,
@@ -355,6 +356,15 @@ function viewerLink(runId: string, relativePath: string): string {
   return `/viewer?run=${encodeURIComponent(runId)}&artifact=${encodeURIComponent(relativePath)}`;
 }
 
+// Older servers omit `cached`; an artifact listed without it was verified on disk.
+function isCached(artifact: Artifact): boolean {
+  return artifact.cached !== false;
+}
+
+function isPly(artifact: Artifact): boolean {
+  return (artifact.relative_path ?? "").toLowerCase().endsWith(".ply");
+}
+
 export default function RunDetail() {
   const { runId } = useParams();
   const navigate = useNavigate();
@@ -375,6 +385,8 @@ export default function RunDetail() {
   const [actionError, setActionError] = useState<string | null>(null);
   const [download, setDownload] = useState<ArtifactDownloadState>({ status: "idle" });
   const [downloadedPaths, setDownloadedPaths] = useState<Set<string>>(() => new Set());
+  const [fetchingPath, setFetchingPath] = useState<string | null>(null);
+  const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
 
   const logRef = useRef<HTMLPreElement | null>(null);
   const runIdRef = useRef<string | undefined>(runId);
@@ -459,6 +471,8 @@ export default function RunDetail() {
     downloadAbortRef.current = null;
     setDownload({ status: "idle" });
     setDownloadedPaths(new Set());
+    setFetchingPath(null);
+    setFetchErrors({});
 
     let stopped = false;
     let timer: number | undefined;
@@ -556,9 +570,48 @@ export default function RunDetail() {
     }
   }
 
-  function renderDownloadCell(artifact: Artifact, runIdValue: string) {
+  async function handleFetch(artifact: Artifact): Promise<boolean> {
+    const path = artifact.relative_path;
+    if (!path || !run || fetchingPath !== null) return false;
+    setFetchingPath(path);
+    setFetchErrors((prev) => {
+      const next = { ...prev };
+      delete next[path];
+      return next;
+    });
+    try {
+      await fetchArtifact(run.id, path);
+      await load();
+      return true;
+    } catch (err) {
+      setFetchErrors((prev) => ({ ...prev, [path]: errorMessage(err) }));
+      return false;
+    } finally {
+      setFetchingPath(null);
+    }
+  }
+
+  async function handleRender(artifact: Artifact) {
+    const path = artifact.relative_path;
+    if (!path || !run) return;
+    if (!isCached(artifact)) {
+      if (!artifact.fetchable) return;
+      // The viewer downloads through the artifact endpoint, so the file must be local first.
+      if (!(await handleFetch(artifact))) return;
+    }
+    navigate(viewerLink(run.id, path));
+  }
+
+  function renderExportCell(artifact: Artifact) {
     const path = artifact.relative_path;
     if (!path || artifact.source === "database") return "—";
+    if (!isCached(artifact)) {
+      return (
+        <span className="text-xs text-gray-500">
+          {artifact.fetchable ? "Fetch first" : "Not on disk"}
+        </span>
+      );
+    }
     const current = download.status !== "idle" && download.path === path ? download : null;
 
     if (current?.status === "downloading") {
@@ -573,7 +626,7 @@ export default function RunDetail() {
           <div
             className="h-1.5 w-full overflow-hidden rounded bg-gray-200"
             role="progressbar"
-            aria-label={`Downloading ${path}`}
+            aria-label={`Exporting ${path}`}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent ?? undefined}
@@ -585,7 +638,7 @@ export default function RunDetail() {
             )}
           </div>
           <span className="text-xs text-gray-600">
-            {percent !== null ? `${percent}% · ` : "Downloading · "}
+            {percent !== null ? `${percent}% · ` : "Exporting · "}
             {formatBytes(current.received)}
             {current.total !== null ? ` of ${formatBytes(current.total)}` : ""} · {speed}
           </span>
@@ -604,7 +657,7 @@ export default function RunDetail() {
       return (
         <div className="flex w-44 flex-col items-start gap-1">
           <button type="button" onClick={() => void handleDownload(artifact)} className="underline">
-            Retry download
+            Retry export
           </button>
           <p className="text-xs text-red-700">{current.message}</p>
         </div>
@@ -612,16 +665,7 @@ export default function RunDetail() {
     }
 
     if (downloadedPaths.has(path)) {
-      return (
-        <div className="flex flex-col items-start gap-1">
-          <span className="text-xs text-green-700">Downloaded</span>
-          {path.toLowerCase().endsWith(".ply") && (
-            <Link to={viewerLink(runIdValue, path)} className="underline">
-              Open in viewer
-            </Link>
-          )}
-        </div>
-      );
+      return <span className="text-xs text-green-700">Exported</span>;
     }
 
     return (
@@ -631,8 +675,54 @@ export default function RunDetail() {
         disabled={download.status === "downloading"}
         className="underline disabled:opacity-50"
       >
-        Download
+        Export
       </button>
+    );
+  }
+
+  function renderActionsCell(artifact: Artifact) {
+    const path = artifact.relative_path;
+    const cached = isCached(artifact);
+    const fetchError = path ? fetchErrors[path] : undefined;
+    const chip = cached
+      ? { label: "Cached", className: "bg-green-100 text-green-800" }
+      : artifact.fetchable
+        ? { label: "On Kaggle", className: "bg-amber-100 text-amber-800" }
+        : { label: "Missing", className: "bg-red-100 text-red-800" };
+    const busy = fetchingPath !== null || download.status === "downloading";
+    return (
+      <div className="flex w-56 flex-col items-start gap-1">
+        <span className={`rounded px-1.5 py-0.5 text-xs ${chip.className}`}>{chip.label}</span>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {isPly(artifact) && (
+            <button
+              type="button"
+              onClick={() => void handleRender(artifact)}
+              disabled={busy || (!cached && !artifact.fetchable)}
+              title={
+                !cached && !artifact.fetchable
+                  ? "The PLY is not on disk and cannot be fetched"
+                  : undefined
+              }
+              className="underline disabled:opacity-50"
+            >
+              Render in viewer
+            </button>
+          )}
+          {renderExportCell(artifact)}
+          {!cached && artifact.fetchable && (
+            <button
+              type="button"
+              onClick={() => void handleFetch(artifact)}
+              disabled={fetchingPath !== null}
+              className="underline disabled:opacity-50"
+            >
+              {fetchingPath === path ? "Fetching…" : "Fetch"}
+            </button>
+          )}
+        </div>
+        {fetchError && <p className="text-xs text-red-700">{fetchError}</p>}
+      </div>
     );
   }
 
@@ -984,7 +1074,7 @@ export default function RunDetail() {
                 <th className="py-1 font-normal">Type</th>
                 <th className="py-1 font-normal">Size</th>
                 <th className="py-1 font-normal">Created</th>
-                <th className="py-1 font-normal">Download</th>
+                <th className="py-1 font-normal">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -1001,7 +1091,7 @@ export default function RunDetail() {
                   <td className="py-1">{formatBytes(artifact.size_bytes)}</td>
                   <td className="py-1">{formatDate(artifact.created_at)}</td>
                   <td className="py-1">
-                    {renderDownloadCell(artifact, run.id)}
+                    {renderActionsCell(artifact)}
                   </td>
                 </tr>
               ))}
