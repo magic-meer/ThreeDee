@@ -425,6 +425,9 @@ def main() -> int:
     _attempt("torch-cuda", torch_cuda_matches_requirements, lambda: _pip_install([torch_requirement], index_url=PYTORCH_CUDA_INDEX_URL), failures)
     captured_torch_version = required_torch_version or _package_version("torch")
     torch_constraints = [f"torch=={captured_torch_version}"] if captured_torch_version else []
+    # nerfstudio's fpsample dependency builds from source and needs CMake on PATH;
+    # the Kaggle image does not always provide it.
+    _attempt("cmake", lambda: shutil.which("cmake") is not None, lambda: _apt_get_install("cmake", "cmake"), failures)
     nerfstudio_requirement = _requirement_for(requirements, {"nerfstudio"}, NERFSTUDIO_CONSTRAINT)
     gsplat_requirement = _requirement_for(requirements, {"gsplat"}, GSPLAT_CONSTRAINT)
     _attempt("nerfstudio", lambda: _package_version("nerfstudio") is not None, lambda: _pip_install([nerfstudio_requirement], constraints=torch_constraints, extra_index_url=PYTORCH_CUDA_INDEX_URL), failures)
