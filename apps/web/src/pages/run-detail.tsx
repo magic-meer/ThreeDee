@@ -68,6 +68,30 @@ function progressStageIndex(progress: Record<string, unknown>): number | null {
   return null;
 }
 
+/**
+ * The status to SHOW: a terminal status, or the real stage when one is reported.
+ * The run status alone says TRAINING while a Kaggle kernel is still queued.
+ */
+export function displayStatus(run: Run): string {
+  const status = run.status.toUpperCase();
+  if (["COMPLETED", "FAILED", "CANCELLED", "CANCELLING", "PENDING_GPU_VALIDATION"].includes(status)) {
+    return status;
+  }
+  const progress = run.progress ?? {};
+  const stage = typeof progress.stage === "string" ? progress.stage.toLowerCase() : "";
+  const kernel = typeof progress.kernel_status === "string" ? progress.kernel_status.toUpperCase() : "";
+  if (stage.includes("upload")) return "UPLOADING";
+  if (stage.includes("wait") || stage.includes("queue")) return "QUEUED";
+  if (stage.includes("push")) return "DISPATCHING";
+  if (stage.includes("kernel")) {
+    if (kernel === "RUNNING") return "TRAINING";
+    if (kernel === "ERROR") return "FAILED";
+    return "QUEUED";
+  }
+  if (stage.includes("download") || stage.includes("import")) return "IMPORTING";
+  return status;
+}
+
 function statusStageIndex(status: string): number | null {
   switch (status) {
     case "CREATED":
@@ -676,7 +700,7 @@ export default function RunDetail() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <StatusBadge status={run.status} />
+          <StatusBadge status={displayStatus(run)} />
           {active && status !== "CANCELLING" && (
             <button
               type="button"

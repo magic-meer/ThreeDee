@@ -1,6 +1,6 @@
 // Self-check for the run stage ladder: a reported stage must win over the
 // claim-level run status. Run with: bun fixtures/check-stage-ladder.ts
-import { deriveStages } from "../src/pages/run-detail";
+import { deriveStages, displayStatus } from "../src/pages/run-detail";
 
 function makeRun(overrides: Record<string, unknown>) {
   return { status: "TRAINING", progress: {}, started_at: "2026-01-01T00:00:00Z", ...overrides } as never;
@@ -43,5 +43,19 @@ const failed = deriveStages(makeRun({ status: "FAILED", progress: { stage: "push
   (stage) => stage.state === "failed",
 );
 assert(failed === 2, `failed at pushing_kernel shows Claimed failed (got ${failed})`);
+
+// The badge next to Cancel must show the real stage, not the claim status.
+assert(
+  displayStatus(makeRun({ progress: { stage: "kernel_queued", kernel_status: "QUEUED" } })) === "QUEUED",
+  "badge shows QUEUED while the kernel is queued",
+);
+assert(
+  displayStatus(makeRun({ progress: { stage: "kernel_running", kernel_status: "RUNNING" } })) === "TRAINING",
+  "badge shows TRAINING while the kernel runs",
+);
+assert(
+  displayStatus(makeRun({ status: "COMPLETED", progress: { stage: "importing" } })) === "COMPLETED",
+  "terminal status wins over a stale stage",
+);
 
 console.log(`PASS ${checks} checks`);
