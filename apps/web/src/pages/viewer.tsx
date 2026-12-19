@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import SplatViewer from "../components/splat-viewer";
 import { downloadArtifact, errorMessage, getRun, getRunArtifacts } from "../lib/api";
 import type { Artifact } from "../lib/api";
@@ -139,10 +140,7 @@ export default function ViewerPage() {
     }
   }
 
-  async function loadRunArtifact(artifact: Artifact) {
-    const path = artifact.relative_path;
-    if (!path || !listed || runBusy) return;
-    const id = listed.runId;
+  async function loadRunArtifact(id: string, path: string) {
     setRunBusy(true);
     setRunError(null);
     try {
@@ -159,6 +157,44 @@ export default function ViewerPage() {
       setRunBusy(false);
     }
   }
+
+  function loadListedArtifact(artifact: Artifact) {
+    const path = artifact.relative_path;
+    if (!path || !listed || runBusy) return;
+    void loadRunArtifact(listed.runId, path);
+  }
+
+  // Deep link from the run page: /viewer?run=<runId>&artifact=<relativePath>.
+  // The same loader as the manual picker is used, so the identity bar and all
+  // error handling behave identically. The ref keeps StrictMode's double effect
+  // from downloading the artifact twice.
+  const [searchParams] = useSearchParams();
+  const deepLinkHandled = useRef<string | null>(null);
+  useEffect(() => {
+    const id = (searchParams.get("run") ?? "").trim();
+    const path = (searchParams.get("artifact") ?? "").trim();
+    if (!id && !path) return;
+    if (!id || !path) {
+      setRunError(
+        "Invalid viewer link: both the run and artifact query parameters are required.",
+      );
+      return;
+    }
+    const key = `${id}\n${path}`;
+    if (deepLinkHandled.current === key) return;
+    deepLinkHandled.current = key;
+    if (path.startsWith("/") || path.split(/[\\/]/).includes("..")) {
+      setRunError(`Invalid artifact path "${path}": it must be a relative path inside the run.`);
+      return;
+    }
+    if (!path.toLowerCase().endsWith(".ply")) {
+      setRunError(`Artifact "${path}" is not a .ply file; the viewer only renders .ply artifacts.`);
+      return;
+    }
+    setRunId(id);
+    runIdRef.current = id;
+    void loadRunArtifact(id, path);
+  }, [searchParams]);
 
   return (
     <div className="mx-auto max-w-6xl p-6">
@@ -245,7 +281,7 @@ export default function ViewerPage() {
                   {typeof artifact.size_bytes === "number" ? formatBytes(artifact.size_bytes) : null}
                   <button
                     type="button"
-                    onClick={() => loadRunArtifact(artifact)}
+                    onClick={() => loadListedArtifact(artifact)}
                     disabled={runBusy}
                     className="underline disabled:opacity-50"
                   >

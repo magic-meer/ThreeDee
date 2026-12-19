@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import StatusBadge, { statusClasses } from "../components/status-badge";
 import {
-  artifactDownloadUrl,
   cancelRun,
+  downloadArtifactWithProgress,
   errorMessage,
   getRun,
   getRunArtifacts,
@@ -309,6 +309,27 @@ function runErrorMessage(error: unknown): string | null {
   return null;
 }
 
+type ArtifactDownloadState =
+  | { status: "idle" }
+  | { status: "downloading"; path: string; received: number; total: number | null; startedAt: number }
+  | { status: "error"; path: string; message: string };
+
+function saveBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  // Give the browser a moment to start the save before releasing the URL.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function viewerLink(runId: string, relativePath: string): string {
+  return `/viewer?run=${encodeURIComponent(runId)}&artifact=${encodeURIComponent(relativePath)}`;
+}
+
 export default function RunDetail() {
   const { runId } = useParams();
   const navigate = useNavigate();
@@ -327,9 +348,12 @@ export default function RunDetail() {
   const [metricsWarnings, setMetricsWarnings] = useState<string[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [download, setDownload] = useState<ArtifactDownloadState>({ status: "idle" });
+  const [downloadedPaths, setDownloadedPaths] = useState<Set<string>>(() => new Set());
 
   const logRef = useRef<HTMLPreElement | null>(null);
   const runIdRef = useRef<string | undefined>(runId);
+  const downloadAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async (): Promise<Run | null> => {
     if (!runId) return null;
@@ -406,6 +430,10 @@ export default function RunDetail() {
     setMetricsError(null);
     setMetricsWarnings([]);
     setActionError(null);
+    downloadAbortRef.current?.abort();
+    downloadAbortRef.current = null;
+    setDownload({ status: "idle" });
+    setDownloadedPaths(new Set());
 
     let stopped = false;
     let timer: number | undefined;
@@ -429,6 +457,8 @@ export default function RunDetail() {
     return () => {
       stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
+      downloadAbortRef.current?.abort();
+      downloadAbortRef.current = null;
     };
   }, [load, runId]);
 
@@ -463,6 +493,122 @@ export default function RunDetail() {
     } finally {
       setActionBusy(false);
     }
+  }
+
+  async function handleDownload(artifact: Artifact) {
+    const path = artifact.relative_path;
+    if (!path || !run || download.status === "downloading") return;
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
+    const startedAt = Date.now();
+    setDownload({ status: "downloading", path, received: 0, total: null, startedAt });
+    try {
+      const blob = await downloadArtifactWithProgress(run.id, path, {
+        signal: controller.signal,
+        onProgress: ({ receivedBytes, totalBytes }) =>
+          setDownload({
+            status: "downloading",
+            path,
+            received: receivedBytes,
+            total: totalBytes,
+            startedAt,
+          }),
+      });
+      // A run change or unmount already reset the state; do not resurrect it.
+      if (downloadAbortRef.current !== controller) return;
+      saveBlob(blob, path.split("/").pop() ?? "artifact");
+      setDownloadedPaths((prev) => new Set(prev).add(path));
+      setDownload({ status: "idle" });
+    } catch (error) {
+      if (downloadAbortRef.current !== controller) return;
+      setDownload(
+        controller.signal.aborted
+          ? { status: "idle" }
+          : { status: "error", path, message: errorMessage(error) },
+      );
+    } finally {
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+    }
+  }
+
+  function renderDownloadCell(artifact: Artifact, runIdValue: string) {
+    const path = artifact.relative_path;
+    if (!path || artifact.source === "database") return "—";
+    const current = download.status !== "idle" && download.path === path ? download : null;
+
+    if (current?.status === "downloading") {
+      const elapsed = Math.max((Date.now() - current.startedAt) / 1000, 0.001);
+      const speed = `${formatBytes(current.received / elapsed)}/s`;
+      const percent =
+        current.total !== null && current.total > 0
+          ? Math.min(100, Math.floor((current.received / current.total) * 100))
+          : null;
+      return (
+        <div className="flex w-44 flex-col items-start gap-1">
+          <div
+            className="h-1.5 w-full overflow-hidden rounded bg-gray-200"
+            role="progressbar"
+            aria-label={`Downloading ${path}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={percent ?? undefined}
+          >
+            {percent !== null ? (
+              <div className="h-full bg-blue-600" style={{ width: `${percent}%` }} />
+            ) : (
+              <div className="h-full w-full animate-pulse bg-blue-600" />
+            )}
+          </div>
+          <span className="text-xs text-gray-600">
+            {percent !== null ? `${percent}% · ` : "Downloading · "}
+            {formatBytes(current.received)}
+            {current.total !== null ? ` of ${formatBytes(current.total)}` : ""} · {speed}
+          </span>
+          <button
+            type="button"
+            onClick={() => downloadAbortRef.current?.abort()}
+            className="text-xs underline"
+          >
+            Cancel
+          </button>
+        </div>
+      );
+    }
+
+    if (current?.status === "error") {
+      return (
+        <div className="flex w-44 flex-col items-start gap-1">
+          <button type="button" onClick={() => void handleDownload(artifact)} className="underline">
+            Retry download
+          </button>
+          <p className="text-xs text-red-700">{current.message}</p>
+        </div>
+      );
+    }
+
+    if (downloadedPaths.has(path)) {
+      return (
+        <div className="flex flex-col items-start gap-1">
+          <span className="text-xs text-green-700">Downloaded</span>
+          {path.toLowerCase().endsWith(".ply") && (
+            <Link to={viewerLink(runIdValue, path)} className="underline">
+              Open in viewer
+            </Link>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => void handleDownload(artifact)}
+        disabled={download.status === "downloading"}
+        className="underline disabled:opacity-50"
+      >
+        Download
+      </button>
+    );
   }
 
   if (!runId) {
@@ -830,16 +976,7 @@ export default function RunDetail() {
                   <td className="py-1">{formatBytes(artifact.size_bytes)}</td>
                   <td className="py-1">{formatDate(artifact.created_at)}</td>
                   <td className="py-1">
-                    {artifact.relative_path && artifact.source !== "database" ? (
-                      <a
-                        href={artifactDownloadUrl(run.id, artifact.relative_path)}
-                        className="underline"
-                      >
-                        Download
-                      </a>
-                    ) : (
-                      "—"
-                    )}
+                    {renderDownloadCell(artifact, run.id)}
                   </td>
                 </tr>
               ))}

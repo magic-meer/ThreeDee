@@ -281,6 +281,77 @@ export async function downloadArtifact(runId: string, relativePath: string): Pro
   throw new ApiError(response.status, detail);
 }
 
+export interface ArtifactDownloadProgress {
+  receivedBytes: number;
+  /** Null when the response carried no (valid) Content-Length. */
+  totalBytes: number | null;
+}
+
+/**
+ * Stream an artifact's bytes, reporting progress as chunks arrive.
+ *
+ * `totalBytes` stays null when the server sends no Content-Length, so callers
+ * must render an indeterminate state rather than invent a percentage.
+ */
+export async function downloadArtifactWithProgress(
+  runId: string,
+  relativePath: string,
+  options: {
+    signal?: AbortSignal;
+    onProgress?: (progress: ArtifactDownloadProgress) => void;
+  } = {},
+): Promise<Blob> {
+  const { signal, onProgress } = options;
+  let response: Response;
+  try {
+    response = await fetch(artifactDownloadUrl(runId, relativePath), { signal });
+  } catch (error) {
+    if (signal?.aborted) throw new ApiError(0, "Download cancelled.");
+    throw new ApiError(0, `Cannot reach the API at ${API_PREFIX}: ${errorMessage(error)}`);
+  }
+  if (!response.ok) {
+    const detail = await readDetail(response);
+    if (response.status === 404) {
+      throw new ApiError(
+        404,
+        `Artifact "${relativePath}" is not in this run's result manifest (${detail}).`,
+      );
+    }
+    throw new ApiError(response.status, detail);
+  }
+
+  const lengthHeader = response.headers.get("Content-Length");
+  const declaredLength = lengthHeader === null ? NaN : Number(lengthHeader);
+  const totalBytes =
+    Number.isFinite(declaredLength) && declaredLength >= 0 ? declaredLength : null;
+  const type = response.headers.get("Content-Type") ?? "";
+
+  if (!response.body) {
+    // No streaming support in this environment: one shot, still cancellable.
+    const buffer = await response.arrayBuffer();
+    onProgress?.({ receivedBytes: buffer.byteLength, totalBytes: totalBytes ?? buffer.byteLength });
+    return new Blob([buffer], { type });
+  }
+
+  const reader = response.body.getReader();
+  const chunks: BlobPart[] = [];
+  let receivedBytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      receivedBytes += value.byteLength;
+      onProgress?.({ receivedBytes, totalBytes });
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    if (signal?.aborted) throw new ApiError(0, "Download cancelled.");
+    throw new ApiError(0, `The download stream failed: ${errorMessage(error)}`);
+  }
+  return new Blob(chunks, { type });
+}
+
 export function createComparison(input: {
   project_id: string;
   title?: string;
