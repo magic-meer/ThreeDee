@@ -1321,6 +1321,13 @@ def run_render(
 # ---------------------------------------------------------------------------
 # Per-experiment orchestration
 # ---------------------------------------------------------------------------
+def _run_relative(path: Path, run_dir: Path) -> str:
+    """Artifact path relative to the run dir: the backend resolves artifacts against it."""
+    p = Path(path).resolve()
+    root = Path(run_dir).resolve()
+    return p.relative_to(root).as_posix() if p.is_relative_to(root) else Path(path).name
+
+
 def run_experiment(
     *,
     method: str,
@@ -1428,7 +1435,7 @@ def run_experiment(
                 artifacts.append(
                     {
                         "kind": kind,
-                        "relative_path": p.name,
+                        "relative_path": _run_relative(p, run_dir),
                         "size_bytes": p.stat().st_size if p.is_file() else None,
                     }
                 )
@@ -1436,14 +1443,14 @@ def run_experiment(
             if rel:
                 p = Path(rel)
                 artifacts.append(
-                    {"kind": log_kind, "relative_path": p.name, "size_bytes": p.stat().st_size if p.is_file() else None}
+                    {"kind": log_kind, "relative_path": _run_relative(p, run_dir), "size_bytes": p.stat().st_size if p.is_file() else None}
                 )
         if evaluation_report and evaluation_report.get("eval_output_path"):
             p = Path(evaluation_report["eval_output_path"])
-            artifacts.append({"kind": "report", "relative_path": p.name, "size_bytes": p.stat().st_size if p.is_file() else None})
+            artifacts.append({"kind": "report", "relative_path": _run_relative(p, run_dir), "size_bytes": p.stat().st_size if p.is_file() else None})
         if ply_export and ply_export["ply_path"]:
             p = Path(ply_export["ply_path"])
-            artifacts.append({"kind": "gaussian_ply", "relative_path": p.name, "size_bytes": p.stat().st_size if p.is_file() else None})
+            artifacts.append({"kind": "gaussian_ply", "relative_path": _run_relative(p, run_dir), "size_bytes": p.stat().st_size if p.is_file() else None})
         if render_report and render_report["error"] is None:
             p = Path(render_report["path"])
             relative = p.relative_to(run_dir).as_posix()
