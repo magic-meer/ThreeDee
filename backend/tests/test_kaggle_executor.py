@@ -40,9 +40,12 @@ class FakeKaggleApi:
         self.output_ref: str | None = None
         self.output_path: str | None = None
         self.output_files = {
-            "result_manifest.json": '{"status": "completed"}',
-            "artifacts/render.png": "fake-png",
+            "output/summary.json": '{"status": "completed"}',
+            "output/splat.ply": "fake-ply",
+            "output/logs/train.log": "step 1\n",
+            ".venv-gpu/lib/python3.11/huge.bin": "must not be downloaded",
         }
+        self.output_pattern: str | None = None
         self.version_error: Exception | None = None
 
     def dataset_create_version(self, folder: str, version_notes: str) -> SimpleNamespace:
@@ -63,14 +66,28 @@ class FakeKaggleApi:
         self.status_ref = kernel
         return self.status_response
 
-    def kernels_output(self, kernel: str, path: str, force: bool = False, quiet: bool = True):
+    def kernels_output(
+        self,
+        kernel: str,
+        path: str,
+        file_pattern: str | None = None,
+        force: bool = False,
+        quiet: bool = True,
+    ):
+        import re
+
         self.output_ref = kernel
         self.output_path = path
+        self.output_pattern = file_pattern
+        downloaded = []
         for relative, content in self.output_files.items():
+            if file_pattern and not re.search(file_pattern, relative):
+                continue
+            downloaded.append(relative)
             target = Path(path) / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content, encoding="utf-8")
-        return list(self.output_files), ""
+        return downloaded, ""
 
 
 def test_configured_absent(monkeypatch):
@@ -190,7 +207,7 @@ def test_kernel_status_error_includes_failure_message():
     assert result == {"status": "ERROR", "failure": "CUDA out of memory"}
 
 
-def test_download_kernel_output_copies_files(tmp_path):
+def test_download_kernel_output_copies_only_result_files(tmp_path):
     fake = FakeKaggleApi()
     dest = tmp_path / "output"
 
@@ -198,11 +215,15 @@ def test_download_kernel_output_copies_files(tmp_path):
 
     assert fake.output_ref == "alice/kernel"
     assert fake.output_path == str(dest)
+    assert fake.output_pattern  # a filter is always applied
     assert files == sorted(
-        str(dest / relative) for relative in ("artifacts/render.png", "result_manifest.json")
+        str(dest / relative)
+        for relative in ("output/logs/train.log", "output/splat.ply", "output/summary.json")
     )
-    assert (dest / "result_manifest.json").read_text() == '{"status": "completed"}'
-    assert (dest / "artifacts" / "render.png").read_text() == "fake-png"
+    assert (dest / "output" / "summary.json").read_text() == '{"status": "completed"}'
+    assert (dest / "output" / "splat.ply").read_text() == "fake-ply"
+    # The kernel's working dir (venv etc.) is never pulled.
+    assert not (dest / ".venv-gpu").exists()
 
 
 @pytest.fixture

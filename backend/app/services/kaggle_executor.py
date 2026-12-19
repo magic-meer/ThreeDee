@@ -25,6 +25,8 @@ KAGGLE_KERNEL_SLUG_PREFIX_ENV = "KAGGLE_KERNEL_SLUG_PREFIX"
 DEFAULT_KERNEL_SLUG_PREFIX = "threedee-remote"
 DATASET_METADATA_FILE = "dataset-metadata.json"
 KERNEL_METADATA_FILE = "kernel-metadata.json"
+# Only these kernel output files matter; the rest is the kernel's working dir.
+KERNEL_OUTPUT_PATTERN = r"(summary\.json|result_manifest\.json|eval_metrics\.json|.*\.ply|.*\.log)$"
 
 _SLUG_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -211,5 +213,9 @@ class KaggleClient:
             raise KaggleConfigError("A kernel reference is required")
         target = Path(dest_dir)
         target.mkdir(parents=True, exist_ok=True)
-        self._client().kernels_output(kernel_ref, str(target), force=True, quiet=True)
+        # Kaggle saves the whole kernel working dir (venv, data) as output; pull
+        # only the result files so the download stays small and fast.
+        self._client().kernels_output(
+            kernel_ref, str(target), file_pattern=KERNEL_OUTPUT_PATTERN, force=True, quiet=True
+        )
         return sorted(str(path) for path in target.rglob("*") if path.is_file())
