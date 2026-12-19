@@ -28,6 +28,7 @@ from worker.kaggle_runner import (
     build_bundle,
     build_kernel_dir,
     copy_output_bundle,
+    dataset_ready_fallback,
     dataset_ready_timeout,
     dataset_slug,
     kaggle_config,
@@ -555,7 +556,23 @@ class Worker:
                 # must not be pushed before it is mounted.
                 ready_deadline = time.monotonic() + dataset_ready_timeout()
                 while True:
-                    dataset_state = str(client.dataset_status(dataset_ref)).strip().lower() or "unknown"
+                    try:
+                        dataset_state = str(client.dataset_status(dataset_ref)).strip().lower() or "unknown"
+                    except Exception as exc:  # e.g. 403: the token may not allow the status call
+                        fallback = dataset_ready_fallback()
+                        log(
+                            f"dataset status unavailable ({type(exc).__name__}); "
+                            f"waiting {fallback:.0f}s before pushing the kernel"
+                        )
+                        progress = {
+                            "stage": "waiting_dataset_ready",
+                            "dataset_status": "unavailable",
+                            "detail": str(exc)[:200],
+                            "elapsed_seconds": round(time.monotonic() - started, 1),
+                        }
+                        if not self._wait(run, progress, fallback):
+                            return fail("LEASE_LOST", "lease lost while waiting for the dataset to be ready")
+                        break
                     if dataset_state == "ready":
                         break
                     if dataset_state in DATASET_FAILED_STATUSES:

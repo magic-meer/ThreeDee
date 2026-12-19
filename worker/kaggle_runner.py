@@ -75,6 +75,11 @@ def dataset_ready_timeout() -> float:
     return _float_env("KAGGLE_DATASET_READY_TIMEOUT_SECONDS", DEFAULT_DATASET_READY_TIMEOUT_SECONDS)
 
 
+def dataset_ready_fallback() -> float:
+    """Fixed wait when the status endpoint is unavailable (e.g. token lacks the scope)."""
+    return _float_env("KAGGLE_DATASET_READY_FALLBACK_SECONDS", 180.0)
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 

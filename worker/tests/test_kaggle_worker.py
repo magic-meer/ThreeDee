@@ -70,6 +70,7 @@ class FakeKaggleClient:
         self.on_status = on_status
         self.dataset_statuses = list(dataset_statuses)
         self.dataset_status_calls: list[str] = []
+        self.dataset_status_error: Exception | None = None
         self.datasets: list[tuple[str, Path]] = []
         self.kernels: list[Path] = []
         self.status_calls: list[str] = []
@@ -94,6 +95,8 @@ class FakeKaggleClient:
 
     def dataset_status(self, dataset_ref: str) -> str:
         self.dataset_status_calls.append(dataset_ref)
+        if self.dataset_status_error is not None:
+            raise self.dataset_status_error
         index = len(self.dataset_status_calls) - 1
         return self.dataset_statuses[min(index, len(self.dataset_statuses) - 1)]
 
@@ -597,3 +600,19 @@ def test_kaggle_dataset_processing_error_fails_clearly(db_url, kaggle_env, tmp_p
     assert stored["status"] == "FAILED"
     assert json.loads(stored["error_json"])["code"] == "KAGGLE_DATASET_ERROR"
     assert fake.kernels == []
+
+
+def test_kaggle_dataset_status_unavailable_waits_then_pushes(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.setattr("worker.main.DATASET_READY_POLL_SECONDS", 0.0)
+    monkeypatch.setenv("KAGGLE_DATASET_READY_FALLBACK_SECONDS", "0")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(statuses=["COMPLETE"], output_files={"result_manifest.json": json.dumps(_manifest())})
+    fake.dataset_status_error = RuntimeError("403 Client Error: Forbidden")
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    assert fake.kernels  # pushed after the fallback wait
