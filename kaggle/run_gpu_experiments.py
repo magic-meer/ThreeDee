@@ -1107,6 +1107,69 @@ def run_eval(config_path: Path, physical_gpu: int, timeout: int) -> dict[str, An
     }
 
 
+def run_mesh_export(config_path: Path, output_dir: Path, physical_gpu: int, timeout: int) -> dict[str, Any]:
+    """Run ns-export tsdf for a nerfacto run (colored mesh PLY).
+
+    Mirrors run_render: non-fatal, returns the failure in ``error`` instead of raising.
+    ``--texture-method tsdf`` skips the heavy NeRF texture pass (the PLY carries vertex colors).
+    """
+    export_dir = Path(output_dir) / "export" / "mesh"
+    export_dir.mkdir(parents=True, exist_ok=True)
+    command = [
+        "ns-export",
+        "tsdf",
+        "--load-config",
+        str(config_path),
+        "--output-dir",
+        str(export_dir),
+        "--downscale-factor",
+        "2",
+        "--batch-size",
+        "4",
+        "--use-bounding-box",
+        "True",
+        "--texture-method",
+        "tsdf",
+    ]
+    env = _subprocess_env(physical_gpu)
+    logs_dir = Path(output_dir) / "logs"
+    print(f"[mesh] start output={export_dir} gpu={physical_gpu}", flush=True)
+    started = datetime.now(timezone.utc)
+    error: str | None = None
+    try:
+        result = _run_command(
+            command,
+            env,
+            logs_dir / "ns-export-tsdf.stdout.log",
+            logs_dir / "ns-export-tsdf.stderr.log",
+            timeout,
+        )
+        if result.returncode != 0:
+            error = (result.stderr or result.stdout or f"ns-export tsdf exited with code {result.returncode}").strip()
+    except Exception as exc:  # pragma: no cover - environment dependent
+        error = f"ns-export tsdf failed to execute: {exc}"
+    finished = datetime.now(timezone.utc)
+    duration_seconds = (finished - started).total_seconds()
+    mesh_path = export_dir / "tsdf_mesh.ply"
+    if error is None and not mesh_path.is_file():
+        error = "ns-export tsdf exited successfully but produced no tsdf_mesh.ply"
+    elif error is None and mesh_path.stat().st_size == 0:
+        error = "ns-export tsdf produced an empty tsdf_mesh.ply"
+    size_bytes = mesh_path.stat().st_size if mesh_path.is_file() else None
+    print(
+        f"[mesh] end output={mesh_path} ok={error is None} duration={duration_seconds:.1f}s "
+        f"size_bytes={size_bytes} error={error}",
+        flush=True,
+    )
+    return {
+        "path": str(mesh_path),
+        "size_bytes": size_bytes if error is None else None,
+        "duration_seconds": duration_seconds,
+        "error": error,
+        "cuda_visible_devices": str(physical_gpu),
+    }
+
+
 def export_gaussian_ply(config_path: Path, output_dir: Path, physical_gpu: int, timeout: int) -> dict[str, Any]:
     """Run ns-export gaussian-splat (splatfacto only)."""
     export_dir = Path(output_dir) / "export"
@@ -1289,6 +1352,7 @@ def run_experiment(
     failure: dict[str, Any] | None = None
     warning_msgs: list[str] = []
     render_report: dict[str, Any] | None = None
+    mesh_export: dict[str, Any] | None = None
 
     try:
         training = run_training(
@@ -1343,6 +1407,12 @@ def run_experiment(
             if render_report["error"]:
                 warning_msgs.append(f"render failed: {render_report['error']}")
 
+        # TSDF mesh export for nerfacto (ns-export tsdf); non-fatal.
+        if method == "nerfacto" and training["ok"] and training["config_path"]:
+            mesh_export = run_mesh_export(Path(training["config_path"]), run_dir, physical_gpu, timeout)
+            if mesh_export["error"]:
+                warning_msgs.append(f"mesh export failed: {mesh_export['error']}")
+
         # Gaussian PLY export for splatfacto.
         ply_export: dict[str, Any] | None = None
         if method == "splatfacto" and training["ok"] and training["config_path"]:
@@ -1378,6 +1448,10 @@ def run_experiment(
             p = Path(render_report["path"])
             relative = p.relative_to(run_dir).as_posix()
             artifacts.append({"kind": "render", "relative_path": relative, "size_bytes": render_report["size_bytes"]})
+        if mesh_export and mesh_export["error"] is None:
+            p = Path(mesh_export["path"])
+            relative = p.relative_to(run_dir).as_posix()
+            artifacts.append({"kind": "mesh", "relative_path": relative, "size_bytes": mesh_export["size_bytes"]})
 
         training_summary: dict[str, Any] = {
             "started_at": training["started_at"],
@@ -1455,6 +1529,7 @@ def run_experiment(
         "peak_gpu_memory_bytes": peaks,
         "metrics": metrics,
         "render": render_report,
+        "mesh_export": mesh_export,
         "warnings": warning_msgs,
         "checkpoint_path": training.get("checkpoint_path") if "training" in locals() else None,
         "artifacts": artifacts if "artifacts" in locals() else [],

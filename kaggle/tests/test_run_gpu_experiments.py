@@ -488,3 +488,158 @@ def test_run_experiment_records_render_skip_without_artifact(
         "cuda_visible_devices": "0",
     }
     assert not any(artifact["kind"] == "render" for artifact in entry["artifacts"])
+
+
+def test_run_mesh_export_builds_ns_export_tsdf_argv_with_env_caps(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _clear_build_env(monkeypatch)
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+    captured = {}
+
+    def fake_popen(command, **kwargs):
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        export_dir = Path(command[command.index("--output-dir") + 1])
+        export_dir.mkdir(parents=True, exist_ok=True)
+        (export_dir / "tsdf_mesh.ply").write_bytes(b"fake-mesh")
+        return _FakeProcess(stdout="mesh done\n")
+
+    monkeypatch.setattr(run_gpu_experiments.subprocess, "Popen", fake_popen)
+    report = run_gpu_experiments.run_mesh_export(config, tmp_path / "run", 1, timeout=30)
+
+    command = captured["command"]
+    assert isinstance(command, list)
+    assert command[:2] == ["ns-export", "tsdf"]
+    assert command[command.index("--load-config") + 1] == str(config)
+    assert command[command.index("--downscale-factor") + 1] == "2"
+    assert command[command.index("--batch-size") + 1] == "4"
+    assert command[command.index("--use-bounding-box") + 1] == "True"
+    assert command[command.index("--texture-method") + 1] == "tsdf"
+    kwargs = captured["kwargs"]
+    assert kwargs["shell"] is False
+    assert kwargs["env"]["CUDA_VISIBLE_DEVICES"] == "1"
+    assert kwargs["env"]["MAX_JOBS"] == "2"
+    assert kwargs["env"]["TORCH_CUDA_ARCH_LIST"] == "7.5"
+    assert kwargs["env"]["CMAKE_BUILD_PARALLEL_LEVEL"] == "2"
+    assert report["error"] is None
+    assert report["size_bytes"] == len(b"fake-mesh")
+    assert report["path"] == str(tmp_path / "run" / "export" / "mesh" / "tsdf_mesh.ply")
+    logs = tmp_path / "run" / "logs"
+    assert "mesh done" in (logs / "ns-export-tsdf.stdout.log").read_text(encoding="utf-8")
+    assert (logs / "ns-export-tsdf.stderr.log").is_file()
+
+
+def test_run_mesh_export_records_failure_without_raising(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        run_gpu_experiments,
+        "_run_command",
+        lambda command, env, stdout_path, stderr_path, timeout: subprocess.CompletedProcess(
+            command, 1, "", "mesh boom"
+        ),
+    )
+    report = run_gpu_experiments.run_mesh_export(tmp_path / "config.yml", tmp_path / "run", 0, timeout=5)
+    assert report["error"] == "mesh boom"
+    assert report["size_bytes"] is None
+    assert report["duration_seconds"] >= 0
+
+
+def _fake_render_skip(physical_gpu: int) -> dict:
+    return {
+        "path": None,
+        "size_bytes": None,
+        "duration_seconds": 0.0,
+        "error": "skipped for test",
+        "cuda_visible_devices": str(physical_gpu),
+    }
+
+
+def test_run_experiment_adds_mesh_artifact(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fake_run_mesh_export(config_path, output_dir, physical_gpu, timeout):
+        mesh = Path(output_dir) / "export" / "mesh" / "tsdf_mesh.ply"
+        mesh.parent.mkdir(parents=True, exist_ok=True)
+        mesh.write_bytes(b"ply")
+        return {
+            "path": str(mesh),
+            "size_bytes": 3,
+            "duration_seconds": 0.5,
+            "error": None,
+            "cuda_visible_devices": str(physical_gpu),
+        }
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", lambda *a, **k: _fake_render_skip(a[2]))
+    monkeypatch.setattr(run_gpu_experiments, "run_mesh_export", fake_run_mesh_export)
+    entry = run_gpu_experiments.run_experiment(**_run_experiment_kwargs(tmp_path))
+
+    assert entry["status"] == "completed"
+    assert entry["mesh_export"]["error"] is None
+    assert entry["mesh_export"]["size_bytes"] == 3
+    mesh_artifact = next(artifact for artifact in entry["artifacts"] if artifact["kind"] == "mesh")
+    assert mesh_artifact["relative_path"] == "export/mesh/tsdf_mesh.ply"
+    assert mesh_artifact["size_bytes"] == 3
+    # The registered path must resolve against the run dir (what the backend serves).
+    assert (tmp_path / "runs" / entry["run_id"] / mesh_artifact["relative_path"]).is_file()
+
+
+def test_run_experiment_mesh_failure_is_non_fatal(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fake_run_mesh_export(config_path, output_dir, physical_gpu, timeout):
+        return {
+            "path": str(Path(output_dir) / "export" / "mesh" / "tsdf_mesh.ply"),
+            "size_bytes": None,
+            "duration_seconds": 0.5,
+            "error": "ns-export tsdf exited with code 1",
+            "cuda_visible_devices": str(physical_gpu),
+        }
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", lambda *a, **k: _fake_render_skip(a[2]))
+    monkeypatch.setattr(run_gpu_experiments, "run_mesh_export", fake_run_mesh_export)
+    entry = run_gpu_experiments.run_experiment(**_run_experiment_kwargs(tmp_path))
+
+    assert entry["status"] == "completed"
+    assert entry["failure"] is None
+    assert entry["mesh_export"]["error"] == "ns-export tsdf exited with code 1"
+    assert "mesh export failed: ns-export tsdf exited with code 1" in entry["warnings"]
+    assert not any(artifact["kind"] == "mesh" for artifact in entry["artifacts"])
+
+
+def test_run_experiment_splatfacto_does_not_run_mesh_export(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config.yml"
+    config.write_text("x", encoding="utf-8")
+
+    def fail_run_mesh_export(*args, **kwargs):
+        raise AssertionError("mesh export must only run for nerfacto")
+
+    monkeypatch.setattr(run_gpu_experiments, "run_training", lambda *a, **k: _fake_training_report(config))
+    monkeypatch.setattr(run_gpu_experiments, "run_eval", lambda *a, **k: _fake_eval_report())
+    monkeypatch.setattr(run_gpu_experiments, "run_render", lambda *a, **k: _fake_render_skip(a[2]))
+    monkeypatch.setattr(run_gpu_experiments, "run_mesh_export", fail_run_mesh_export)
+    monkeypatch.setattr(
+        run_gpu_experiments,
+        "export_gaussian_ply",
+        lambda *a, **k: {"ply_path": None, "error": None, "duration_seconds": 0.0, "cuda_visible_devices": "0"},
+    )
+    kwargs = _run_experiment_kwargs(tmp_path)
+    kwargs["method"] = "splatfacto"
+    entry = run_gpu_experiments.run_experiment(**kwargs)
+
+    assert entry["mesh_export"] is None
+    assert not any(artifact["kind"] == "mesh" for artifact in entry["artifacts"])
