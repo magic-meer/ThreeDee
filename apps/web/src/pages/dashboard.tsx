@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { createProject, errorMessage, listProjects, listRuns } from "../lib/api";
 import type { Project, Run } from "../lib/api";
 import { formatDate } from "../lib/format";
+import { clickableRowClass, rowActivation } from "../lib/rows";
 
 interface ProjectActivity {
   runs: number;
@@ -161,10 +162,15 @@ export default function Dashboard() {
               {projects.map((project) => {
                 const entry = activity.get(project.id);
                 return (
-                  <tr key={project.id} className="border-t border-neutral-100 hover:bg-neutral-50">
+                  <tr
+                    key={project.id}
+                    {...rowActivation(() => navigate(`/projects/${project.id}`))}
+                    className={`border-t border-neutral-100 hover:bg-neutral-50 ${clickableRowClass}`}
+                  >
                     <td className="px-4 py-2 align-top">
                       <Link
                         to={`/projects/${project.id}`}
+                        onClick={(event) => event.stopPropagation()}
                         className="font-medium text-neutral-900 hover:underline"
                       >
                         {project.name}

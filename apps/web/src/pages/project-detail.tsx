@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import StatusBadge from "../components/status-badge";
 import KaggleStatusPanel, { kaggleDispatchBlockedReason } from "../components/kaggle-status";
+import ResizableSplit from "../components/resizable-split";
 import {
   cancelRun,
   createRun,
@@ -17,6 +18,7 @@ import {
 import type { Dataset, KaggleStatus, Project, Run } from "../lib/api";
 import { formatDate, shortId } from "../lib/format";
 import { MAX_SIDE_CHOICES } from "../lib/image-prep";
+import { clickableRowClass, rowActivation } from "../lib/rows";
 
 // Cancel is offered only while a run can still be stopped; retry only once it is done.
 const CANCELABLE_STATUSES = new Set(["CREATED", "QUEUED", "CLAIMED", "TRAINING"]);
@@ -30,6 +32,7 @@ const ITERATION_PRESETS = [1000, 3000, 20000] as const;
 const RECOMMENDED_STRIDE = 4;
 const RECOMMENDED_MAX_SIDE = 1200;
 const DEFAULT_SMOKE_STRIDE = 8;
+const SPLIT_STORAGE_KEY = "threedee:project-split";
 
 function runTimestamp(run: Run): number {
   const time = run.created_at ? new Date(run.created_at).getTime() : Number.NaN;
@@ -38,6 +41,14 @@ function runTimestamp(run: Run): number {
 
 function sortRunsNewestFirst(runs: Run[]): Run[] {
   return [...runs].sort((a, b) => runTimestamp(b) - runTimestamp(a));
+}
+
+function CountBadge({ count }: { count: number }) {
+  return (
+    <span className="ml-1.5 rounded-sm border border-neutral-200 bg-white px-1 font-mono text-[10px] font-normal leading-4 tabular-nums tracking-normal text-neutral-500">
+      {count}
+    </span>
+  );
 }
 
 export default function ProjectDetail() {
@@ -267,282 +278,299 @@ export default function ProjectDetail() {
         </p>
       )}
 
-      <div className="grid gap-3 p-3 xl:min-h-0 xl:flex-1 xl:grid-cols-2">
-
-      <section className="panel order-2 flex min-w-0 flex-col xl:min-h-0">
-        <header className="panel-header">
-          <h2 className="panel-title">
-            Datasets <span className="font-mono">{datasets.length}</span>
-          </h2>
-          <Link
-            to={`/projects/${project.id}/upload`}
-            className="text-[11px] text-neutral-500 hover:underline"
-          >
-            Add images →
-          </Link>
-        </header>
-        <div className="min-h-0 flex-1 overflow-auto">
-          {datasets.length === 0 ? (
-            <p className="p-3 text-xs text-neutral-500">
-              No datasets yet. Upload images to create one.
-            </p>
-          ) : (
-            <table className="w-full min-w-[320px] text-left text-xs">
-              <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
-                <tr className="border-b border-neutral-200">
-                  <th className="px-3 py-1.5 font-medium">Dataset</th>
-                  <th className="px-3 py-1.5 font-medium">Status</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Images</th>
-                </tr>
-              </thead>
-              <tbody>
-                {datasets.map((dataset) => (
-                  <tr key={dataset.id} className="border-t border-neutral-100 hover:bg-neutral-50">
-                    <td className="px-3 py-1.5">
-                      <div className="truncate" title={dataset.name}>
-                        <span className="font-mono text-[11px] text-neutral-500">
-                          {shortId(dataset.id)}
-                        </span>{" "}
-                        {dataset.name}
-                      </div>
-                      <div className="font-mono text-[10px] text-neutral-400">
-                        {formatDate(dataset.created_at)}
-                      </div>
-                    </td>
-                    <td className="px-3 py-1.5">
-                      <StatusBadge status={dataset.status} />
-                    </td>
-                    <td className="px-3 py-1.5 text-right font-mono tabular-nums">
-                      {dataset.image_count}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </section>
-
-      <section className="panel order-1 flex min-w-0 flex-col xl:min-h-0">
-        <header className="panel-header">
-          <h2 className="panel-title">
-            Runs <span className="font-mono">{sortedRuns.length}</span>
-          </h2>
-        </header>
-        <div className="min-h-0 flex-1 overflow-auto">
-          {showNewRun && (
-            <form onSubmit={handleCreateRun} className="border-b border-neutral-200 p-3">
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Dataset</span>
-                  <select
-                    value={newRunDatasetId}
-                    onChange={(event) => setNewRunDatasetId(event.target.value)}
-                    className="field w-full"
-                  >
-                    {datasets.map((dataset) => (
-                      <option key={dataset.id} value={dataset.id}>
-                        {shortId(dataset.id)} · {dataset.name} ({dataset.image_count} images)
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Method</span>
-                  <select
-                    value={newRunMethod}
-                    onChange={(event) => setNewRunMethod(event.target.value)}
-                    className="field w-full"
-                  >
-                    <option value="splatfacto">Splatfacto (faster)</option>
-                    <option value="nerfacto">Nerfacto (denser)</option>
-                  </select>
-                </label>
-
-                <div className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Iterations</span>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={newRunIterations}
-                    onChange={(event) => setNewRunIterations(Number(event.target.value))}
-                    className="field w-full"
-                  />
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {ITERATION_PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setNewRunIterations(preset)}
-                        className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] ${
-                          newRunIterations === preset
-                            ? "border-neutral-900 bg-neutral-900 text-white"
-                            : "border-neutral-300 text-neutral-700 hover:bg-neutral-100"
-                        }`}
+      <ResizableSplit
+        storageKey={SPLIT_STORAGE_KEY}
+        className="p-3 xl:min-h-0 xl:flex-1"
+        start={
+          <section className="panel flex min-w-0 flex-1 flex-col xl:min-h-0">
+            <header className="panel-header">
+              <h2 className="panel-title">
+                Runs <CountBadge count={sortedRuns.length} />
+              </h2>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto">
+              {showNewRun && (
+                <form onSubmit={handleCreateRun} className="border-b border-neutral-200 p-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">Dataset</span>
+                      <select
+                        value={newRunDatasetId}
+                        onChange={(event) => setNewRunDatasetId(event.target.value)}
+                        className="field w-full"
                       >
-                        {preset.toLocaleString()}
-                      </button>
-                    ))}
+                        {datasets.map((dataset) => (
+                          <option key={dataset.id} value={dataset.id}>
+                            {shortId(dataset.id)} · {dataset.name} ({dataset.image_count} images)
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">Method</span>
+                      <select
+                        value={newRunMethod}
+                        onChange={(event) => setNewRunMethod(event.target.value)}
+                        className="field w-full"
+                      >
+                        <option value="splatfacto">Splatfacto (faster)</option>
+                        <option value="nerfacto">Nerfacto (denser)</option>
+                      </select>
+                    </label>
+
+                    <div className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">Iterations</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={newRunIterations}
+                        onChange={(event) => setNewRunIterations(Number(event.target.value))}
+                        className="field w-full"
+                      />
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {ITERATION_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setNewRunIterations(preset)}
+                            className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] ${
+                              newRunIterations === preset
+                                ? "border-neutral-900 bg-neutral-900 text-white"
+                                : "border-neutral-300 text-neutral-700 hover:bg-neutral-100"
+                            }`}
+                          >
+                            {preset.toLocaleString()}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <label className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">Stride</span>
+                      <input
+                        type="number"
+                        min={1}
+                        step={1}
+                        value={newRunStride}
+                        onChange={(event) => setNewRunStride(Number(event.target.value))}
+                        className="field w-full"
+                      />
+                    </label>
+
+                    <label className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">
+                        Max side (COLMAP)
+                      </span>
+                      <select
+                        value={newRunMaxSide}
+                        onChange={(event) => setNewRunMaxSide(Number(event.target.value))}
+                        className="field w-full"
+                      >
+                        {MAX_SIDE_CHOICES.map((size) => (
+                          <option key={size} value={size}>
+                            {size}px
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="text-xs">
+                      <span className="mb-1 block font-medium text-neutral-600">Execution</span>
+                      <select
+                        value={newRunTarget}
+                        onChange={(event) =>
+                          setNewRunTarget(event.target.value === "kaggle" ? "kaggle" : "local")
+                        }
+                        className="field w-full"
+                      >
+                        <option value="local">Local worker</option>
+                        <option value="kaggle" disabled={!kaggleAvailable}>
+                          Kaggle GPU
+                        </option>
+                      </select>
+                      <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
+                    </label>
                   </div>
-                </div>
 
-                <label className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Stride</span>
-                  <input
-                    type="number"
-                    min={1}
-                    step={1}
-                    value={newRunStride}
-                    onChange={(event) => setNewRunStride(Number(event.target.value))}
-                    className="field w-full"
-                  />
-                </label>
-
-                <label className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Max side (COLMAP)</span>
-                  <select
-                    value={newRunMaxSide}
-                    onChange={(event) => setNewRunMaxSide(Number(event.target.value))}
-                    className="field w-full"
-                  >
-                    {MAX_SIDE_CHOICES.map((size) => (
-                      <option key={size} value={size}>
-                        {size}px
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="text-xs">
-                  <span className="mb-1 block font-medium text-neutral-600">Execution</span>
-                  <select
-                    value={newRunTarget}
-                    onChange={(event) =>
-                      setNewRunTarget(event.target.value === "kaggle" ? "kaggle" : "local")
-                    }
-                    className="field w-full"
-                  >
-                    <option value="local">Local worker</option>
-                    <option value="kaggle" disabled={!kaggleAvailable}>
-                      Kaggle GPU
-                    </option>
-                  </select>
-                  <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
-                </label>
-              </div>
-
-              <button type="submit" disabled={newRunBusy} className="btn-primary mt-3">
-                {newRunBusy ? "Creating run…" : "Create run"}
-              </button>
-              {newRunError && (
-                <p className="mt-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
-                  {newRunError}
+                  <button type="submit" disabled={newRunBusy} className="btn-primary mt-3">
+                    {newRunBusy ? "Creating run…" : "Create run"}
+                  </button>
+                  {newRunError && (
+                    <p className="mt-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+                      {newRunError}
+                    </p>
+                  )}
+                </form>
+              )}
+              <form
+                onSubmit={handleImport}
+                className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-2"
+              >
+                <input
+                  value={sourceDir}
+                  onChange={(event) => setSourceDir(event.target.value)}
+                  placeholder="<bundle>"
+                  aria-label="Kaggle bundle folder to import"
+                  className="field w-64"
+                />
+                <button type="submit" disabled={importing || !sourceDir.trim()} className="btn">
+                  {importing ? "Importing…" : "Import run"}
+                </button>
+                <span className="hidden text-[11px] text-neutral-500 xl:inline">
+                  Imports a Kaggle bundle (result_manifest.json, metrics, logs, PLY) from the imports
+                  folder.
+                </span>
+                {importError && <span className="text-xs text-red-700">{importError}</span>}
+              </form>
+              {actionError && (
+                <p className="m-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+                  {actionError}
                 </p>
               )}
-            </form>
-          )}
-          <form
-            onSubmit={handleImport}
-            className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-2"
-          >
-            <input
-              value={sourceDir}
-              onChange={(event) => setSourceDir(event.target.value)}
-              placeholder="<bundle>"
-              aria-label="Kaggle bundle folder to import"
-              className="field w-64"
-            />
-            <button type="submit" disabled={importing || !sourceDir.trim()} className="btn">
-              {importing ? "Importing…" : "Import run"}
-            </button>
-            <span className="hidden text-[11px] text-neutral-500 xl:inline">
-              Imports a Kaggle bundle (result_manifest.json, metrics, logs, PLY) from the imports
-              folder.
-            </span>
-            {importError && <span className="text-xs text-red-700">{importError}</span>}
-          </form>
-          {actionError && (
-            <p className="m-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
-              {actionError}
-            </p>
-          )}
-          {sortedRuns.length === 0 ? (
-            <p className="p-3 text-xs text-neutral-500">
-              No runs yet. Upload images to create a dataset and start a reconstruction run.
-            </p>
-          ) : (
-            <table className="w-full min-w-[420px] text-left text-xs">
-              <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
-                <tr className="border-b border-neutral-200">
-                  <th className="px-3 py-1.5 font-medium">Run</th>
-                  <th className="px-3 py-1.5 font-medium">Status</th>
-                  <th className="px-3 py-1.5 font-medium">Created</th>
-                  <th className="px-3 py-1.5 font-medium">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedRuns.map((run) => {
-                  const status = run.status.toUpperCase();
-                  const busy = busyRunId === run.id;
-                  return (
-                    <tr key={run.id} className="border-t border-neutral-100 hover:bg-neutral-50">
-                      <td className="px-3 py-1.5">
-                        <Link to={`/runs/${run.id}`} className="font-mono underline">
-                          {shortId(run.id)}
-                        </Link>
-                        <span className="ml-1.5 font-mono text-[11px] text-neutral-500">
-                          {run.method}
-                        </span>
-                        {run.config?.external === true && (
-                          <span className="ml-1.5 rounded-sm border border-neutral-400 px-1 text-[10px] uppercase text-neutral-600">
-                            imported
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <StatusBadge status={run.status} />
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-neutral-600">
-                        {formatDate(run.created_at)}
-                        <div className="text-[10px] text-neutral-400">
-                          → {formatDate(run.finished_at)}
-                        </div>
-                      </td>
-                      <td className="px-3 py-1.5">
-                        <div className="flex flex-wrap items-center gap-2">
-                          {TERMINAL_STATUSES.has(status) && (
-                            <button
-                              type="button"
-                              onClick={() => handleRunAction(run, "retry")}
-                              disabled={busy}
-                              className="btn px-2 py-0.5 text-[11px]"
-                            >
-                              Retry
-                            </button>
-                          )}
-                          {CANCELABLE_STATUSES.has(status) && (
-                            <button
-                              type="button"
-                              onClick={() => handleRunAction(run, "cancel")}
-                              disabled={busy}
-                              className="btn px-2 py-0.5 text-[11px]"
-                            >
-                              Cancel
-                            </button>
-                          )}
-                        </div>
-                      </td>
+              {sortedRuns.length === 0 ? (
+                <p className="p-3 text-xs text-neutral-500">
+                  No runs yet. Upload images to create a dataset and start a reconstruction run.
+                </p>
+              ) : (
+                <table className="w-full min-w-[420px] text-left text-xs">
+                  <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
+                    <tr className="border-b border-neutral-200">
+                      <th className="px-3 py-1.5 font-medium">Run</th>
+                      <th className="px-3 py-1.5 font-medium">Status</th>
+                      <th className="px-3 py-1.5 font-medium">Created</th>
+                      <th className="px-3 py-1.5 font-medium">Actions</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-      </section>
-      </div>
+                  </thead>
+                  <tbody>
+                    {sortedRuns.map((run) => {
+                      const status = run.status.toUpperCase();
+                      const busy = busyRunId === run.id;
+                      return (
+                        <tr
+                          key={run.id}
+                          {...rowActivation(() => navigate(`/runs/${run.id}`))}
+                          className={`border-t border-neutral-100 hover:bg-neutral-50 ${clickableRowClass}`}
+                        >
+                          <td className="px-3 py-1.5">
+                            <Link
+                              to={`/runs/${run.id}`}
+                              onClick={(event) => event.stopPropagation()}
+                              className="font-mono underline"
+                            >
+                              {shortId(run.id)}
+                            </Link>
+                            <span className="ml-1.5 font-mono text-[11px] text-neutral-500">
+                              {run.method}
+                            </span>
+                            {run.config?.external === true && (
+                              <span className="ml-1.5 rounded-sm border border-neutral-400 px-1 text-[10px] uppercase text-neutral-600">
+                                imported
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <StatusBadge status={run.status} />
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-neutral-600">
+                            {formatDate(run.created_at)}
+                            <div className="text-[10px] text-neutral-400">
+                              → {formatDate(run.finished_at)}
+                            </div>
+                          </td>
+                          <td className="px-3 py-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              {TERMINAL_STATUSES.has(status) && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleRunAction(run, "retry");
+                                  }}
+                                  disabled={busy}
+                                  className="btn px-2 py-0.5 text-[11px]"
+                                >
+                                  Retry
+                                </button>
+                              )}
+                              {CANCELABLE_STATUSES.has(status) && (
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    void handleRunAction(run, "cancel");
+                                  }}
+                                  disabled={busy}
+                                  className="btn px-2 py-0.5 text-[11px]"
+                                >
+                                  Cancel
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </section>
+        }
+        end={
+          <section className="panel flex min-w-0 flex-1 flex-col xl:min-h-0">
+            <header className="panel-header">
+              <h2 className="panel-title">
+                Datasets <CountBadge count={datasets.length} />
+              </h2>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto">
+              {datasets.length === 0 ? (
+                <p className="p-3 text-xs text-neutral-500">
+                  No datasets yet. Upload images to create one.
+                </p>
+              ) : (
+                <table className="w-full min-w-[320px] text-left text-xs">
+                  <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
+                    <tr className="border-b border-neutral-200">
+                      <th className="px-3 py-1.5 font-medium">Dataset</th>
+                      <th className="px-3 py-1.5 font-medium">Status</th>
+                      <th className="px-3 py-1.5 text-right font-medium">Images</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {datasets.map((dataset) => (
+                      <tr
+                        key={dataset.id}
+                        className="border-t border-neutral-100 hover:bg-neutral-50"
+                      >
+                        <td className="px-3 py-1.5">
+                          <div className="truncate" title={dataset.name}>
+                            <span className="font-mono text-[11px] text-neutral-500">
+                              {shortId(dataset.id)}
+                            </span>{" "}
+                            {dataset.name}
+                          </div>
+                          <div className="font-mono text-[10px] text-neutral-400">
+                            {formatDate(dataset.created_at)}
+                          </div>
+                        </td>
+                        <td className="px-3 py-1.5">
+                          <StatusBadge status={dataset.status} />
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-mono tabular-nums">
+                          {dataset.image_count}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </section>
+        }
+      />
     </div>
   );
 }
