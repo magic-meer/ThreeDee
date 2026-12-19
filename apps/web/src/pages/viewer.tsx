@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
 import { useSearchParams } from "react-router-dom";
+import MeshViewer, { readMeshHeader } from "../components/mesh-viewer";
+import type { MeshHeaderInfo } from "../components/mesh-viewer";
 import SplatViewer from "../components/splat-viewer";
 import { downloadArtifact, errorMessage, getRun, getRunArtifacts } from "../lib/api";
 import type { Artifact } from "../lib/api";
@@ -15,12 +17,16 @@ interface RunIdentity {
   artifactPath: string;
 }
 
+type LoadedScene =
+  | { kind: "cloud"; cloud: SplatCloud }
+  | { kind: "mesh"; mesh: MeshHeaderInfo; buffer: ArrayBuffer };
+
 type ViewerState =
   | { status: "empty" }
   | { status: "parsing"; fileName: string; fraction: number; message: string }
   | {
       status: "ready";
-      cloud: SplatCloud;
+      scene: LoadedScene;
       blob: Blob;
       fileName: string;
       runInfo: RunIdentity | null;
@@ -52,6 +58,20 @@ export default function ViewerPage() {
       parseToken.current = token;
       setState({ status: "parsing", fileName, fraction: 0, message: "Reading PLY header…" });
       try {
+        // Mesh PLYs (face indices) are rendered by the three.js mesh viewer;
+        // parsePly only reads vertices and would call them a point cloud.
+        const mesh = readMeshHeader(buffer);
+        if (mesh) {
+          if (parseToken.current !== token) return;
+          setState({
+            status: "ready",
+            scene: { kind: "mesh", mesh, buffer },
+            blob,
+            fileName,
+            runInfo,
+          });
+          return;
+        }
         const cloud = await parsePly(buffer, {
           maxPoints: DEFAULT_MAX_POINTS,
           onProgress: (fraction, message) => {
@@ -60,7 +80,7 @@ export default function ViewerPage() {
           isCancelled: () => parseToken.current !== token,
         });
         if (parseToken.current !== token) return;
-        setState({ status: "ready", cloud, blob, fileName, runInfo });
+        setState({ status: "ready", scene: { kind: "cloud", cloud }, blob, fileName, runInfo });
       } catch (error) {
         if (parseToken.current !== token) return;
         setState({ status: "error", fileName, message: errorMessage(error) });
@@ -201,12 +221,13 @@ export default function ViewerPage() {
       <h1 className="mb-2 text-2xl font-bold">3D Viewer</h1>
 
       <div className="mb-4 rounded border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
-        <p className="font-semibold">Real Gaussian artifact viewer</p>
+        <p className="font-semibold">Real artifact viewer</p>
         <p>
-          This page renders actual exported Gaussian-splat PLY artifacts (the{" "}
+          This page renders actual exported PLY artifacts: Gaussian-splat PLY exports (the{" "}
           <span className="font-mono">gaussian_ply</span> output of{" "}
-          <span className="font-mono">ns-export gaussian-splat</span>). It does not draw a simulated
-          or placeholder reconstruction: everything you see comes from the file you load.
+          <span className="font-mono">ns-export gaussian-splat</span>) and triangle-mesh PLYs such as
+          nerfacto&apos;s <span className="font-mono">tsdf_mesh.ply</span>. It does not draw a
+          simulated or placeholder reconstruction: everything you see comes from the file you load.
         </p>
       </div>
 
@@ -233,8 +254,9 @@ export default function ViewerPage() {
         </button>
         <input ref={inputRef} type="file" accept=".ply" onChange={handleInput} className="hidden" />
         <p className="mt-2 text-xs text-gray-500">
-          Gaussian-splat PLY exports are rendered with GPU-accelerated sorting. Plain point clouds
-          can be inspected above but are not drawn. The identity bar parses the first{" "}
+          Gaussian-splat PLY exports are rendered with GPU-accelerated sorting; triangle-mesh PLYs
+          (vertex colors, faces) are rendered with orbit controls; plain point clouds can be
+          inspected above but are not drawn. The identity bar parses the first{" "}
           {DEFAULT_MAX_POINTS.toLocaleString()} points of very large files; the renderer draws the
           whole file.
         </p>
@@ -329,14 +351,25 @@ export default function ViewerPage() {
         <section className="mt-4">
           <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
             <span className="font-semibold">{state.fileName}</span>
-            <span>{state.cloud.count.toLocaleString()} points</span>
-            <span>{modeLabel(state.cloud)}</span>
-            <span className="text-gray-500">{state.cloud.format}</span>
-            {state.cloud.truncated && (
-              <span className="rounded bg-amber-100 px-2 py-0.5 text-amber-800">
-                Identity parsed from the first {state.cloud.count.toLocaleString()} of{" "}
-                {state.cloud.totalCount.toLocaleString()} points
-              </span>
+            {state.scene.kind === "mesh" ? (
+              <>
+                <span>{state.scene.mesh.vertexCount.toLocaleString()} vertices</span>
+                <span>{state.scene.mesh.faceCount.toLocaleString()} faces</span>
+                <span>Triangle mesh</span>
+                <span className="text-gray-500">{state.scene.mesh.format}</span>
+              </>
+            ) : (
+              <>
+                <span>{state.scene.cloud.count.toLocaleString()} points</span>
+                <span>{modeLabel(state.scene.cloud)}</span>
+                <span className="text-gray-500">{state.scene.cloud.format}</span>
+                {state.scene.cloud.truncated && (
+                  <span className="rounded bg-amber-100 px-2 py-0.5 text-amber-800">
+                    Identity parsed from the first {state.scene.cloud.count.toLocaleString()} of{" "}
+                    {state.scene.cloud.totalCount.toLocaleString()} points
+                  </span>
+                )}
+              </>
             )}
           </div>
           {state.runInfo && (
@@ -349,10 +382,16 @@ export default function ViewerPage() {
               <span className="font-mono">{state.runInfo.artifactPath}</span>
             </p>
           )}
-          <SplatViewer blob={state.blob} cloud={state.cloud} />
+          {state.scene.kind === "mesh" ? (
+            <MeshViewer buffer={state.scene.buffer} />
+          ) : (
+            <SplatViewer blob={state.blob} cloud={state.scene.cloud} />
+          )}
           <p className="mt-1 text-xs text-gray-500">
-            Drag to orbit, scroll to zoom, right-drag to pan. Splats are depth-sorted on the GPU
-            every frame, so the draw order stays correct while you orbit.
+            Drag to orbit, scroll to zoom, right-drag to pan.{" "}
+            {state.scene.kind === "mesh"
+              ? "The mesh is drawn with its vertex colors (neutral grey when the file has none) and smooth shading."
+              : "Splats are depth-sorted on the GPU every frame, so the draw order stays correct while you orbit."}
           </p>
         </section>
       )}
