@@ -10,6 +10,7 @@ import {
   uploadDatasetFiles,
 } from "../lib/api";
 import type { Dataset, KaggleStatus, Run, UploadResult } from "../lib/api";
+import KaggleStatusPanel, { kaggleDispatchBlockedReason } from "../components/kaggle-status";
 import { formatBytes } from "../lib/format";
 import {
   DEFAULT_MAX_SIDE,
@@ -478,10 +479,6 @@ export default function UploadPage() {
   async function handleCreateRun() {
     if (!projectId || !runDataset || runBusy) return;
     setRunError(null);
-    if (executionTarget === "kaggle" && !kaggleStatus?.configured) {
-      setRunError("Kaggle GPU execution is not configured on the backend.");
-      return;
-    }
     const iterationValue = Number(iterations);
     if (!Number.isInteger(iterationValue) || iterationValue < 1) {
       setRunError("Iterations must be a positive integer.");
@@ -510,6 +507,25 @@ export default function UploadPage() {
         return;
       }
       config.cuda_device = value;
+    }
+    if (executionTarget === "kaggle") {
+      // The page may be stale (quota can drain while it is open): re-check now.
+      let fresh: KaggleStatus;
+      try {
+        fresh = await getKaggleStatus();
+      } catch (err) {
+        const message = errorMessage(err);
+        setKaggleError(message);
+        setRunError(`Kaggle run refused: could not refresh Kaggle status (${message}).`);
+        return;
+      }
+      setKaggleStatus(fresh);
+      setKaggleError(null);
+      const blocked = kaggleDispatchBlockedReason(fresh, null);
+      if (blocked) {
+        setRunError(`Kaggle run refused: ${blocked}`);
+        return;
+      }
     }
     setRunBusy(true);
     try {
@@ -540,6 +556,7 @@ export default function UploadPage() {
   const summary = summarizeImages(images);
   const remaining = summary.pending + summary.converting;
   const readyCount = summary.ready;
+  const kaggleAvailable = kaggleDispatchBlockedReason(kaggleStatus, kaggleError) === null;
 
   return (
     <div className="mx-auto max-w-4xl p-6">
@@ -938,32 +955,11 @@ export default function UploadPage() {
                 className="w-full rounded border border-gray-300 px-2 py-1.5 sm:w-72"
               >
                 <option value="local">Local worker</option>
-                <option value="kaggle" disabled={!kaggleStatus?.configured}>
+                <option value="kaggle" disabled={!kaggleAvailable}>
                   Kaggle GPU
                 </option>
               </select>
-              {!kaggleStatus && !kaggleError && (
-                <span className="mt-1 block text-xs text-gray-500">
-                  Checking Kaggle availability…
-                </span>
-              )}
-              {kaggleError && (
-                <span className="mt-1 block text-xs text-amber-700">
-                  Kaggle status unavailable ({kaggleError}); only the local worker can run this.
-                </span>
-              )}
-              {kaggleStatus && !kaggleStatus.configured && (
-                <span className="mt-1 block text-xs text-gray-500">
-                  Kaggle GPU is disabled until the backend environment has{" "}
-                  <span className="font-mono">{kaggleStatus.missing.join(", ")}</span>.
-                </span>
-              )}
-              {kaggleStatus?.configured && (
-                <span className="mt-1 block text-xs text-gray-500">
-                  Kernels run under the slug prefix{" "}
-                  <span className="font-mono">{kaggleStatus.kernel_slug_prefix}</span>.
-                </span>
-              )}
+              <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
               {executionTarget === "kaggle" && (
                 <span className="mt-2 block rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">
                   Expect minutes of latency: Kaggle session startup plus training. Results are

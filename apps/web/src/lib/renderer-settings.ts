@@ -16,8 +16,31 @@ export interface RendererSettings {
   sphericalHarmonicsDegree: number;
 }
 
+/**
+ * Which component draws a Gaussian-splat cloud:
+ * - "library": @mkkellogg/gaussian-splats-3d, exact splats sorted every frame.
+ * - "custom": the in-repo three.js point-sprite renderer, approximate.
+ */
+export type RendererKind = "library" | "custom";
+
+export const RENDERER_KIND_LABELS: Record<RendererKind, string> = {
+  library: "Gaussian Splats 3D (accurate)",
+  custom: "Custom (approx.)",
+};
+
 /** Versioned key: bump the suffix if the settings shape ever changes. */
 export const RENDERER_SETTINGS_STORAGE_KEY = "threedee.splat-viewer.settings.v1";
+
+/** Separate key: the renderer choice is not part of the library's tuning. */
+export const RENDERER_KIND_STORAGE_KEY = "threedee.splat-viewer.renderer.v1";
+
+/** The library renderer stays the default: it is the accurate one. */
+export const DEFAULT_RENDERER_KIND: RendererKind = "library";
+
+/** Stored values are user-editable; anything unrecognized falls back to the default. */
+export function parseRendererKind(raw: string | null | undefined): RendererKind {
+  return raw === "custom" ? "custom" : DEFAULT_RENDERER_KIND;
+}
 
 export const DEFAULT_RENDERER_SETTINGS: RendererSettings = {
   focalAdjustment: 2.0,

@@ -159,11 +159,23 @@ export interface Comparison {
   created_at: string | null;
 }
 
+export interface KaggleGpuQuota {
+  used_seconds: number | null;
+  allowed_seconds: number | null;
+  remaining_seconds: number | null;
+}
+
 export interface KaggleStatus {
   enabled: boolean;
   configured: boolean;
   missing: string[];
   kernel_slug_prefix: string;
+  // Optional: older servers only return the fields above.
+  verified?: boolean;
+  verification_error?: string | null;
+  gpu_quota?: KaggleGpuQuota | null;
+  can_dispatch?: boolean;
+  min_gpu_seconds?: number;
 }
 
 export function listProjects(): Promise<Project[]> {

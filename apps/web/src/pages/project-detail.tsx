@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import StatusBadge from "../components/status-badge";
+import KaggleStatusPanel, { kaggleDispatchBlockedReason } from "../components/kaggle-status";
 import {
   cancelRun,
   createRun,
@@ -95,10 +96,6 @@ export default function ProjectDetail() {
       setNewRunError("Choose a dataset.");
       return;
     }
-    if (newRunTarget === "kaggle" && !kaggleStatus?.configured) {
-      setNewRunError("Kaggle GPU execution is not configured on the backend.");
-      return;
-    }
     if (!Number.isInteger(newRunIterations) || newRunIterations < 1) {
       setNewRunError("Iterations must be a positive integer.");
       return;
@@ -117,6 +114,25 @@ export default function ProjectDetail() {
     if (newRunTarget === "local") {
       // The local engine reads max_num_iterations; Kaggle's driver reads iterations.
       config.max_num_iterations = newRunIterations;
+    }
+    if (newRunTarget === "kaggle") {
+      // The page may be stale (quota can drain while it is open): re-check now.
+      let fresh: KaggleStatus;
+      try {
+        fresh = await getKaggleStatus();
+      } catch (err) {
+        const message = errorMessage(err);
+        setKaggleError(message);
+        setNewRunError(`Kaggle run refused: could not refresh Kaggle status (${message}).`);
+        return;
+      }
+      setKaggleStatus(fresh);
+      setKaggleError(null);
+      const blocked = kaggleDispatchBlockedReason(fresh, null);
+      if (blocked) {
+        setNewRunError(`Kaggle run refused: ${blocked}`);
+        return;
+      }
     }
     setNewRunBusy(true);
     try {
@@ -214,6 +230,7 @@ export default function ProjectDetail() {
   }
 
   const sortedRuns = sortRunsNewestFirst(runs);
+  const kaggleAvailable = kaggleDispatchBlockedReason(kaggleStatus, kaggleError) === null;
 
   return (
     <div className="mx-auto max-w-5xl p-6">
@@ -392,27 +409,11 @@ export default function ProjectDetail() {
                   className="w-full rounded border border-gray-300 px-2 py-1.5"
                 >
                   <option value="local">Local worker</option>
-                  <option value="kaggle" disabled={!kaggleStatus?.configured}>
+                  <option value="kaggle" disabled={!kaggleAvailable}>
                     Kaggle GPU
                   </option>
                 </select>
-                {!kaggleStatus && !kaggleError && (
-                  <span className="mt-1 block text-xs text-gray-500">
-                    Checking Kaggle availability…
-                  </span>
-                )}
-                {kaggleError && (
-                  <span className="mt-1 block text-xs text-amber-700">
-                    Kaggle status unavailable ({kaggleError}); only the local worker can run
-                    this.
-                  </span>
-                )}
-                {kaggleStatus && !kaggleStatus.configured && (
-                  <span className="mt-1 block text-xs text-gray-500">
-                    Kaggle GPU is disabled until the backend environment has{" "}
-                    <span className="font-mono">{kaggleStatus.missing.join(", ")}</span>.
-                  </span>
-                )}
+                <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
               </label>
             </div>
 

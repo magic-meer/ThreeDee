@@ -1,5 +1,6 @@
 // three ships no type declarations of its own and @types/three is not installed.
-// This covers only the API the mesh viewer uses (same approach as gaussian-splats-3d.d.ts).
+// This covers only the API the mesh viewer and the custom splat viewer use
+// (same approach as gaussian-splats-3d.d.ts).
 declare module "three" {
   export class Vector3 {
     constructor(x?: number, y?: number, z?: number);
@@ -8,6 +9,18 @@ declare module "three" {
     z: number;
     set(x: number, y: number, z: number): this;
     copy(vector: Vector3): this;
+    add(vector: Vector3): this;
+    addScaledVector(vector: Vector3, scalar: number): this;
+    multiplyScalar(scalar: number): this;
+    normalize(): this;
+    length(): number;
+    clone(): Vector3;
+  }
+
+  export class Sphere {
+    constructor(center?: Vector3, radius?: number);
+    readonly center: Vector3;
+    radius: number;
   }
 
   export class Color {
@@ -15,6 +28,7 @@ declare module "three" {
   }
 
   export class BufferAttribute {
+    constructor(array: Float32Array | Uint32Array, itemSize: number);
     readonly count: number;
     readonly itemSize: number;
   }
@@ -22,6 +36,8 @@ declare module "three" {
   export class BufferGeometry {
     index: BufferAttribute | null;
     boundingSphere: { center: Vector3; radius: number } | null;
+    setAttribute(name: string, attribute: BufferAttribute): this;
+    setIndex(index: BufferAttribute | null): this;
     getAttribute(name: string): BufferAttribute | undefined;
     hasAttribute(name: string): boolean;
     computeBoundingSphere(): void;
@@ -48,6 +64,29 @@ declare module "three" {
   export class Scene {
     background: Color | null;
     add(...objects: unknown[]): this;
+    remove(...objects: unknown[]): this;
+  }
+
+  export interface ShaderMaterialParameters {
+    vertexShader?: string;
+    fragmentShader?: string;
+    uniforms?: Record<string, { value: number }>;
+    transparent?: boolean;
+    depthWrite?: boolean;
+    depthTest?: boolean;
+    blending?: number;
+  }
+
+  export class ShaderMaterial {
+    constructor(parameters?: ShaderMaterialParameters);
+    readonly uniforms: Record<string, { value: number }>;
+    dispose(): void;
+  }
+
+  export class Points {
+    constructor(geometry?: BufferGeometry, material?: ShaderMaterial);
+    readonly geometry: BufferGeometry;
+    readonly material: ShaderMaterial;
   }
 
   export class PerspectiveCamera {
@@ -71,6 +110,7 @@ declare module "three" {
   }
 
   export const DoubleSide: number;
+  export const NormalBlending: number;
 
   export class WebGLRenderer {
     constructor(parameters?: { antialias?: boolean });
