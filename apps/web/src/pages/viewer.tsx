@@ -369,8 +369,9 @@ export default function ViewerPage() {
         <div className="absolute inset-0">
           {state.scene.kind === "mesh" ? (
             // MeshViewer keeps its own page-sized frame; the arbitrary variants
-            // stretch it to the viewport without editing that component.
-            <div className="absolute inset-0 [&>div]:h-full [&>div]:min-h-0 [&>div]:rounded-none [&>div]:border-0">
+            // stretch it to the viewport without editing that component. Its
+            // white buttons inherit no text color, so they are forced dark.
+            <div className="absolute inset-0 [&>div]:h-full [&>div]:min-h-0 [&>div]:rounded-none [&>div]:border-0 [&_button]:text-gray-900">
               <MeshViewer buffer={state.scene.buffer} />
             </div>
           ) : rendererKind === "custom" ? (

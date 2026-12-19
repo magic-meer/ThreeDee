@@ -234,6 +234,7 @@ export default function CustomSplatViewer({ cloud }: { blob: Blob; cloud: SplatC
       );
       return;
     }
+    setError(null);
 
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(cloud.positions, 3));
