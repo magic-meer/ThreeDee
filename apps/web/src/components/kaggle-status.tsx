@@ -58,7 +58,7 @@ export default function KaggleStatusPanel({
 }) {
   if (!status && !error) {
     return (
-      <span className="mt-1 block text-xs text-gray-500">Checking Kaggle availability…</span>
+      <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">Checking Kaggle availability…</span>
     );
   }
 
@@ -72,15 +72,15 @@ export default function KaggleStatusPanel({
       <span
         className={`inline-block rounded border px-1.5 py-0.5 font-medium ${
           connected
-            ? "border-green-600 bg-green-50 text-green-700"
-            : "border-red-600 bg-red-50 text-red-700"
+            ? "border-green-600 dark:border-green-500 bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300"
+            : "border-red-600 dark:border-red-500 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300"
         }`}
       >
         Kaggle: {connected ? "connected" : "not connected"}
       </span>
-      {reason && <span className="mt-1 block text-gray-600">{reason}</span>}
+      {reason && <span className="mt-1 block text-gray-600 dark:text-gray-400">{reason}</span>}
       {status?.gpu_quota !== undefined && (
-        <span className="mt-0.5 block text-gray-600">
+        <span className="mt-0.5 block text-gray-600 dark:text-gray-400">
           {remaining !== null && remaining !== undefined
             ? `${formatGpuDuration(remaining)} left`
             : "quota unknown"}

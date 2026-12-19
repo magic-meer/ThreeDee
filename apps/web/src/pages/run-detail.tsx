@@ -560,7 +560,7 @@ export default function RunDetail() {
     const path = artifact.relative_path;
     if (!path || artifact.source === "database") return "—";
     if (!isCached(artifact)) {
-      if (!artifact.fetchable) return <span className="text-xs text-gray-500">Not on disk</span>;
+      if (!artifact.fetchable) return <span className="text-xs text-gray-500 dark:text-gray-400">Not on disk</span>;
       return (
         <button type="button" onClick={() => void handleDownload(artifact)} className="underline">
           Export (fetch first)
@@ -579,7 +579,7 @@ export default function RunDetail() {
       return (
         <div className="flex w-44 flex-col items-start gap-1">
           <div
-            className="h-1.5 w-full overflow-hidden rounded bg-gray-200"
+            className="h-1.5 w-full overflow-hidden rounded bg-gray-200 dark:bg-neutral-700"
             role="progressbar"
             aria-label={`Exporting ${path}`}
             aria-valuemin={0}
@@ -592,7 +592,7 @@ export default function RunDetail() {
               <div className="h-full w-full animate-pulse bg-blue-600" />
             )}
           </div>
-          <span className="text-xs text-gray-600">
+          <span className="text-xs text-gray-600 dark:text-gray-400">
             {percent !== null ? `${percent}% · ` : "Exporting · "}
             {formatBytes(current.received)}
             {current.total !== null ? ` of ${formatBytes(current.total)}` : ""} · {speed}
@@ -614,13 +614,13 @@ export default function RunDetail() {
           <button type="button" onClick={() => void handleDownload(artifact)} className="underline">
             Retry export
           </button>
-          <p className="text-xs text-red-700">{current.message}</p>
+          <p className="text-xs text-red-700 dark:text-red-300">{current.message}</p>
         </div>
       );
     }
 
     if (downloadedPaths.has(path)) {
-      return <span className="text-xs text-green-700">Exported</span>;
+      return <span className="text-xs text-green-700 dark:text-green-300">Exported</span>;
     }
 
     return (
@@ -640,10 +640,10 @@ export default function RunDetail() {
     const cached = isCached(artifact);
     const fetchError = path ? fetchErrors[path] : undefined;
     const chip = cached
-      ? { label: "Cached", className: "bg-green-100 text-green-800" }
+      ? { label: "Cached", className: "bg-green-100 text-green-800 dark:bg-green-950/50 dark:text-green-300" }
       : artifact.fetchable
-        ? { label: "On Kaggle", className: "bg-amber-100 text-amber-800" }
-        : { label: "Missing", className: "bg-red-100 text-red-800" };
+        ? { label: "On Kaggle", className: "bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200" }
+        : { label: "Missing", className: "bg-red-100 text-red-800 dark:bg-red-950/50 dark:text-red-300" };
     const busy = fetchingPath !== null || download.status === "downloading";
     return (
       <div className="flex w-56 flex-col items-start gap-1">
@@ -676,7 +676,7 @@ export default function RunDetail() {
             </button>
           )}
         </div>
-        {fetchError && <p className="text-xs text-red-700">{fetchError}</p>}
+        {fetchError && <p className="text-xs text-red-700 dark:text-red-300">{fetchError}</p>}
       </div>
     );
   }
@@ -684,7 +684,7 @@ export default function RunDetail() {
   if (!runId) {
     return (
       <div className="p-6">
-        <p className="rounded border border-red-300 bg-red-50 p-3 text-red-700">
+        <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-red-700 dark:text-red-300">
           Missing run id in the URL.
         </p>
       </div>
@@ -692,13 +692,13 @@ export default function RunDetail() {
   }
 
   if (loading && !run) {
-    return <div className="p-6 text-gray-600">Loading run…</div>;
+    return <div className="p-6 text-gray-600 dark:text-gray-400">Loading run…</div>;
   }
 
   if (!run) {
     return (
       <div className="p-6">
-        <p className="rounded border border-red-300 bg-red-50 p-3 text-red-700">
+        <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-red-700 dark:text-red-300">
           {error ?? "Run not found."}
         </p>
         <Link to="/" className="mt-3 inline-block underline">
@@ -729,7 +729,7 @@ export default function RunDetail() {
 
   return (
     <div className="mx-auto max-w-5xl p-6">
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-gray-500 dark:text-gray-400">
         <Link to={`/projects/${run.project_id}`} className="underline">
           Project
         </Link>{" "}
@@ -741,7 +741,7 @@ export default function RunDetail() {
           <h1 className="text-2xl font-bold">
             Run <span className="font-mono text-lg">{run.id}</span>
           </h1>
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-gray-600 dark:text-gray-400">
             Method <span className="font-mono">{run.method}</span> · Dataset{" "}
             <span className="font-mono">{run.dataset_id}</span>
           </p>
@@ -753,7 +753,7 @@ export default function RunDetail() {
               type="button"
               onClick={handleCancel}
               disabled={actionBusy}
-              className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100 disabled:opacity-50"
+              className="rounded border border-gray-300 dark:border-neutral-700 px-3 py-1 text-sm hover:bg-gray-100 dark:hover:bg-neutral-800 disabled:opacity-50"
             >
               Cancel run
             </button>
@@ -763,7 +763,7 @@ export default function RunDetail() {
               type="button"
               onClick={handleRetry}
               disabled={actionBusy}
-              className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100 disabled:opacity-50"
+              className="rounded border border-gray-300 dark:border-neutral-700 px-3 py-1 text-sm hover:bg-gray-100 dark:hover:bg-neutral-800 disabled:opacity-50"
             >
               Retry
             </button>
@@ -772,13 +772,13 @@ export default function RunDetail() {
       </div>
 
       {actionError && (
-        <p className="mt-3 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+        <p className="mt-3 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
           {actionError}
         </p>
       )}
 
       {error && (
-        <p className="mt-3 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+        <p className="mt-3 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
           Could not refresh the run: {error}
         </p>
       )}
@@ -808,10 +808,10 @@ export default function RunDetail() {
         </div>
       )}
 
-      <section className="mt-6 rounded border border-gray-200 p-4">
+      <section className="mt-6 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-3 text-lg font-bold">Progress</h2>
         <StageLadder stages={stages} />
-        <p className="mt-2 text-xs text-gray-500">
+        <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
           Stages come only from the run status and progress the API reports; stages it does not
           report stay marked as not reported.
         </p>
@@ -820,10 +820,10 @@ export default function RunDetail() {
             API stage: <span className="font-mono">{progress.stage}</span>
           </p>
         )}
-        {progress.message && <p className="mt-1 text-sm text-gray-700">{progress.message}</p>}
+        {progress.message && <p className="mt-1 text-sm text-gray-700 dark:text-gray-300">{progress.message}</p>}
         {barPercent !== null ? (
           <div className="mt-3">
-            <div className="h-2 w-full rounded bg-gray-200">
+            <div className="h-2 w-full rounded bg-gray-200 dark:bg-neutral-700">
               <div
                 className="h-2 rounded bg-blue-600"
                 style={{ width: `${barPercent}%` }}
@@ -833,31 +833,31 @@ export default function RunDetail() {
                 aria-valuemax={100}
               />
             </div>
-            <p className="mt-1 text-sm text-gray-600">
+            <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">
               {progress.step !== null && progress.totalSteps
                 ? `${progress.step} / ${progress.totalSteps} steps (${barPercent}%)`
                 : `${barPercent}%`}
             </p>
           </div>
         ) : (
-          <p className="mt-3 text-sm text-gray-600">
+          <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
             No measured progress percentage is available; the API reports only the active stage
             and elapsed time.
           </p>
         )}
-        <p className="mt-2 text-sm text-gray-600">
+        <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
           Elapsed: {elapsed !== null ? formatDuration(elapsed) : "unknown"}
         </p>
         {progress.extras.length > 0 && (
           <details className="mt-3">
-            <summary className="cursor-pointer text-sm text-gray-700">
+            <summary className="cursor-pointer text-sm text-gray-700 dark:text-gray-300">
               Additional progress data
             </summary>
             <table className="mt-2 w-full text-left text-sm">
               <tbody>
                 {progress.extras.map(([key, value]) => (
-                  <tr key={key} className="border-t border-gray-100">
-                    <th className="py-1 pr-3 align-top font-mono font-normal text-gray-600">
+                  <tr key={key} className="border-t border-gray-100 dark:border-neutral-800">
+                    <th className="py-1 pr-3 align-top font-mono font-normal text-gray-600 dark:text-gray-400">
                       {key}
                     </th>
                     <td className="break-all py-1 font-mono text-xs">{renderValue(value)}</td>
@@ -869,7 +869,7 @@ export default function RunDetail() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-3 text-lg font-bold">Timestamps</h2>
         <table className="w-full text-left text-sm">
           <tbody>
@@ -879,49 +879,49 @@ export default function RunDetail() {
               ["Finished", run.finished_at],
               ["Worker heartbeat", run.heartbeat_at],
             ].map(([label, value]) => (
-              <tr key={label} className="border-t border-gray-100">
-                <th className="w-40 py-1 font-normal text-gray-600">{label}</th>
+              <tr key={label} className="border-t border-gray-100 dark:border-neutral-800">
+                <th className="w-40 py-1 font-normal text-gray-600 dark:text-gray-400">{label}</th>
                 <td className="py-1">{formatDate(value)}</td>
               </tr>
             ))}
-            <tr className="border-t border-gray-100">
-              <th className="py-1 font-normal text-gray-600">Worker</th>
+            <tr className="border-t border-gray-100 dark:border-neutral-800">
+              <th className="py-1 font-normal text-gray-600 dark:text-gray-400">Worker</th>
               <td className="py-1 font-mono">{run.worker_id ?? "not assigned"}</td>
             </tr>
           </tbody>
         </table>
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-2 text-lg font-bold">Configuration</h2>
         {Object.keys(run.config ?? {}).length === 0 ? (
-          <p className="text-sm text-gray-600">No configuration recorded for this run.</p>
+          <p className="text-sm text-gray-600 dark:text-gray-400">No configuration recorded for this run.</p>
         ) : (
-          <pre className="overflow-auto rounded bg-gray-50 p-3 text-xs">
+          <pre className="overflow-auto rounded bg-gray-50 dark:bg-neutral-800/60 p-3 text-xs">
             {JSON.stringify(run.config, null, 2)}
           </pre>
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-2 text-lg font-bold">Error details</h2>
         {errorText === null ? (
-          <p className="text-sm text-gray-600">No error recorded for this run.</p>
+          <p className="text-sm text-gray-600 dark:text-gray-400">No error recorded for this run.</p>
         ) : (
-          <pre className="overflow-auto rounded border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+          <pre className="overflow-auto rounded border border-red-200 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-300">
             {errorText}
           </pre>
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-2 text-lg font-bold">Log tail</h2>
         {logsError ? (
-          <p className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+          <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
             Logs unavailable: {logsError}
           </p>
         ) : logs.length === 0 ? (
-          <p className="text-sm text-gray-600">No log output has been recorded yet.</p>
+          <p className="text-sm text-gray-600 dark:text-gray-400">No log output has been recorded yet.</p>
         ) : (
           <pre
             ref={logRef}
@@ -932,10 +932,10 @@ export default function RunDetail() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-2 text-lg font-bold">Metrics</h2>
         {metricsWarnings.length > 0 && (
-          <div className="mb-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="mb-3 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-900 dark:text-amber-200">
             <p className="font-semibold">Metric warnings</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               {metricsWarnings.map((warning, index) => (
@@ -945,17 +945,17 @@ export default function RunDetail() {
           </div>
         )}
         {metricsError ? (
-          <p className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+          <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
             Metrics unavailable: {metricsError}
           </p>
         ) : metrics.length === 0 ? (
-          <p className="text-sm text-gray-600">
+          <p className="text-sm text-gray-600 dark:text-gray-400">
             No metrics recorded. Values appear only when the engine actually measures them.
           </p>
         ) : (
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-gray-200 text-gray-600">
+              <tr className="border-b border-gray-200 dark:border-neutral-800 text-gray-600 dark:text-gray-400">
                 <th className="py-1 font-normal">Metric</th>
                 <th className="py-1 font-normal">Value</th>
                 <th className="py-1 font-normal">Unit</th>
@@ -966,12 +966,12 @@ export default function RunDetail() {
               {metrics.map((metric, index) => (
                 <tr
                   key={`${metric.name}-${metric.split ?? ""}-${index}`}
-                  className="border-t border-gray-100"
+                  className="border-t border-gray-100 dark:border-neutral-800"
                 >
                   <td className="py-1 font-mono">{metric.name}</td>
                   <td className="py-1">
                     {metric.value === null ? (
-                      <span className="italic text-gray-500">not measured</span>
+                      <span className="italic text-gray-500 dark:text-gray-400">not measured</span>
                     ) : (
                       metric.value
                     )}
@@ -985,10 +985,10 @@ export default function RunDetail() {
         )}
       </section>
 
-      <section className="mt-4 rounded border border-gray-200 p-4">
+      <section className="mt-4 rounded border border-gray-200 dark:border-neutral-800 p-4">
         <h2 className="mb-2 text-lg font-bold">Artifacts</h2>
         {(artifactWarnings.length > 0 || missingArtifacts.length > 0) && (
-          <div className="mb-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="mb-3 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-900 dark:text-amber-200">
             <p className="font-semibold">Artifact warnings</p>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               {missingArtifacts.map((item) => (
@@ -1003,15 +1003,15 @@ export default function RunDetail() {
           </div>
         )}
         {artifactsError ? (
-          <p className="rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+          <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
             Artifacts unavailable: {artifactsError}
           </p>
         ) : artifacts.length === 0 ? (
-          <p className="text-sm text-gray-600">No artifacts registered for this run yet.</p>
+          <p className="text-sm text-gray-600 dark:text-gray-400">No artifacts registered for this run yet.</p>
         ) : (
           <table className="w-full text-left text-sm">
             <thead>
-              <tr className="border-b border-gray-200 text-gray-600">
+              <tr className="border-b border-gray-200 dark:border-neutral-800 text-gray-600 dark:text-gray-400">
                 <th className="py-1 font-normal">Kind</th>
                 <th className="py-1 font-normal">Path</th>
                 <th className="py-1 font-normal">Type</th>
@@ -1024,7 +1024,7 @@ export default function RunDetail() {
               {artifacts.map((artifact, index) => (
                 <tr
                   key={artifact.id ?? `${artifact.relative_path ?? "artifact"}-${index}`}
-                  className="border-t border-gray-100"
+                  className="border-t border-gray-100 dark:border-neutral-800"
                 >
                   <td className="py-1">{artifact.kind ?? "—"}</td>
                   <td className="break-all py-1 font-mono text-xs">

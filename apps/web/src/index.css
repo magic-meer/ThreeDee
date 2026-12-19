@@ -5,44 +5,99 @@
 @layer base {
   html {
     font-size: 14px;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
   }
 
   body {
-    @apply bg-neutral-100 text-neutral-900 antialiased;
+    @apply bg-neutral-100 text-neutral-900 antialiased dark:bg-neutral-950 dark:text-neutral-100;
   }
 
   ::selection {
-    @apply bg-neutral-900 text-white;
+    @apply bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900;
   }
 
   * {
     scrollbar-width: thin;
     scrollbar-color: theme(colors.neutral.300) transparent;
   }
+
+  html.dark * {
+    scrollbar-color: theme(colors.neutral.600) transparent;
+  }
 }
 
 @layer components {
   .panel {
-    @apply rounded-sm border border-neutral-200 bg-white;
+    @apply rounded-sm border border-neutral-200 bg-white dark:border-neutral-800 dark:bg-neutral-900;
   }
 
   .panel-header {
-    @apply flex items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-1.5;
+    @apply flex items-center justify-between gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-1.5 dark:border-neutral-800 dark:bg-neutral-900;
   }
 
   .panel-title {
-    @apply text-[11px] font-semibold uppercase tracking-wider text-neutral-500;
+    @apply text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400;
   }
 
   .btn {
-    @apply rounded-sm border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50;
+    @apply rounded-sm border border-neutral-300 bg-white px-2.5 py-1 text-xs font-medium text-neutral-800 hover:bg-neutral-100 disabled:opacity-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700;
   }
 
   .btn-primary {
-    @apply rounded-sm border border-neutral-900 bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-neutral-700 disabled:opacity-50;
+    @apply rounded-sm border border-neutral-900 bg-neutral-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-neutral-700 disabled:opacity-50 dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300;
   }
 
   .field {
-    @apply rounded-sm border border-neutral-300 bg-white px-2 py-1 text-xs focus:border-neutral-500 focus:outline-none;
+    @apply rounded-sm border border-neutral-300 bg-white px-2 py-1 text-xs focus:border-neutral-500 focus:outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100 dark:placeholder:text-neutral-500 dark:focus:border-neutral-500;
+  }
+}
+
+/* The ThreeDee wordmark: a gradient face over a short shadow extrusion,
+   tilted slightly on hover. Static under prefers-reduced-motion. */
+.wordmark-3d {
+  display: inline-block;
+  transform: perspective(480px) rotateX(0deg);
+  transition:
+    transform 180ms ease,
+    text-shadow 180ms ease;
+  text-shadow:
+    0 1px 0 theme(colors.neutral.300),
+    0 2px 0 theme(colors.neutral.400),
+    0 3px 5px rgb(0 0 0 / 0.25);
+}
+
+.wordmark-3d:hover {
+  transform: perspective(480px) rotateX(14deg);
+  text-shadow:
+    0 1px 0 theme(colors.neutral.300),
+    0 2px 0 theme(colors.neutral.400),
+    0 3px 0 theme(colors.neutral.400),
+    0 5px 8px rgb(0 0 0 / 0.3);
+}
+
+.dark .wordmark-3d {
+  text-shadow:
+    0 1px 0 theme(colors.neutral.700),
+    0 2px 0 theme(colors.neutral.800),
+    0 3px 5px rgb(0 0 0 / 0.6);
+}
+
+.dark .wordmark-3d:hover {
+  text-shadow:
+    0 1px 0 theme(colors.neutral.700),
+    0 2px 0 theme(colors.neutral.800),
+    0 3px 0 theme(colors.neutral.800),
+    0 5px 8px rgb(0 0 0 / 0.7);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wordmark-3d,
+  .wordmark-3d:hover {
+    transform: none;
+    transition: none;
   }
 }

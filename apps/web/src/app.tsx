@@ -11,7 +11,7 @@ function NotFound() {
   return (
     <div className="mx-auto max-w-2xl p-6">
       <h1 className="text-2xl font-bold">Page not found</h1>
-      <p className="mt-2 text-sm text-gray-600">No page matches this URL.</p>
+      <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">No page matches this URL.</p>
       <Link to="/" className="mt-3 inline-block underline">
         Back to projects
       </Link>

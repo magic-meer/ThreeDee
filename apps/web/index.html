@@ -4,6 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Scene Reconstruction</title>
+    <script>
+      // Apply the stored theme before first paint. Mirrors src/lib/theme.ts.
+      (function () {
+        try {
+          var stored = localStorage.getItem("threedee:theme");
+          var mode = stored === "light" || stored === "dark" ? stored : "system";
+          var dark =
+            mode === "dark" ||
+            (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.classList.add("dark");
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        } catch (error) {
+          // Storage or matchMedia unavailable: stay on the light default.
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

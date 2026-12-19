@@ -131,11 +131,11 @@ export default function ResizableSplit({
         onPointerCancel={endDrag}
         onDoubleClick={resetRatio}
         onKeyDown={handleKeyDown}
-        className="group hidden w-2 shrink-0 cursor-col-resize touch-none select-none items-stretch justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-neutral-900 xl:flex"
+        className="group hidden w-2 shrink-0 cursor-col-resize touch-none select-none items-stretch justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-neutral-900 dark:focus-visible:ring-neutral-100 xl:flex"
       >
         <span
           aria-hidden
-          className="w-px bg-neutral-200 transition-colors group-hover:bg-neutral-400 group-focus-visible:bg-neutral-900"
+          className="w-px bg-neutral-200 dark:bg-neutral-700 transition-colors group-hover:bg-neutral-400 dark:group-hover:bg-neutral-500 group-focus-visible:bg-neutral-900 dark:group-focus-visible:bg-neutral-100"
         />
       </div>
       <div className="flex min-h-0 min-w-0 flex-col xl:min-w-[280px] xl:shrink xl:grow xl:basis-[280px]">

@@ -45,7 +45,7 @@ function sortRunsNewestFirst(runs: Run[]): Run[] {
 
 function CountBadge({ count }: { count: number }) {
   return (
-    <span className="ml-1.5 rounded-sm border border-neutral-200 bg-white px-1 font-mono text-[10px] font-normal leading-4 tabular-nums tracking-normal text-neutral-500">
+    <span className="ml-1.5 rounded-sm border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-1 font-mono text-[10px] font-normal leading-4 tabular-nums tracking-normal text-neutral-500 dark:text-neutral-400">
       {count}
     </span>
   );
@@ -224,13 +224,13 @@ export default function ProjectDetail() {
   }, [projectId]);
 
   if (loading) {
-    return <div className="p-4 text-sm text-neutral-600">Loading project…</div>;
+    return <div className="p-4 text-sm text-neutral-600 dark:text-neutral-400">Loading project…</div>;
   }
 
   if (!project) {
     return (
       <div className="p-4">
-        <p className="rounded-sm border border-red-300 bg-red-50 p-2 text-sm text-red-700">
+        <p className="rounded-sm border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-2 text-sm text-red-700 dark:text-red-300">
           {error ?? "Project not found."}
         </p>
         <Link to="/" className="mt-3 inline-block text-sm underline">
@@ -245,15 +245,15 @@ export default function ProjectDetail() {
 
   return (
     <div className="flex flex-col xl:h-full xl:min-h-0">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-neutral-200 bg-white px-4 py-2">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 px-4 py-2">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-2">
             <h1 className="truncate text-base font-semibold">{project.name}</h1>
-            <span className="truncate font-mono text-[11px] text-neutral-500" title={project.id}>
+            <span className="truncate font-mono text-[11px] text-neutral-500 dark:text-neutral-400" title={project.id}>
               {project.id}
             </span>
           </div>
-          <p className="truncate text-xs text-neutral-500" title={project.description ?? undefined}>
+          <p className="truncate text-xs text-neutral-500 dark:text-neutral-400" title={project.description ?? undefined}>
             {project.description || "No description."} · created {formatDate(project.created_at)}
           </p>
         </div>
@@ -273,7 +273,7 @@ export default function ProjectDetail() {
       </div>
 
       {error && (
-        <p className="mx-3 mt-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+        <p className="mx-3 mt-2 rounded-sm border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-2 text-xs text-red-700 dark:text-red-300">
           {error}
         </p>
       )}
@@ -290,10 +290,10 @@ export default function ProjectDetail() {
             </header>
             <div className="min-h-0 flex-1 overflow-auto">
               {showNewRun && (
-                <form onSubmit={handleCreateRun} className="border-b border-neutral-200 p-3">
+                <form onSubmit={handleCreateRun} className="border-b border-neutral-200 dark:border-neutral-800 p-3">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">Dataset</span>
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Dataset</span>
                       <select
                         value={newRunDatasetId}
                         onChange={(event) => setNewRunDatasetId(event.target.value)}
@@ -308,7 +308,7 @@ export default function ProjectDetail() {
                     </label>
 
                     <label className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">Method</span>
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Method</span>
                       <select
                         value={newRunMethod}
                         onChange={(event) => setNewRunMethod(event.target.value)}
@@ -320,7 +320,7 @@ export default function ProjectDetail() {
                     </label>
 
                     <div className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">Iterations</span>
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Iterations</span>
                       <input
                         type="number"
                         min={1}
@@ -337,8 +337,8 @@ export default function ProjectDetail() {
                             onClick={() => setNewRunIterations(preset)}
                             className={`rounded-sm border px-1.5 py-0.5 font-mono text-[10px] ${
                               newRunIterations === preset
-                                ? "border-neutral-900 bg-neutral-900 text-white"
-                                : "border-neutral-300 text-neutral-700 hover:bg-neutral-100"
+                                ? "border-neutral-900 bg-neutral-900 text-white dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900"
+                                : "border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                             }`}
                           >
                             {preset.toLocaleString()}
@@ -348,7 +348,7 @@ export default function ProjectDetail() {
                     </div>
 
                     <label className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">Stride</span>
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Stride</span>
                       <input
                         type="number"
                         min={1}
@@ -360,7 +360,7 @@ export default function ProjectDetail() {
                     </label>
 
                     <label className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">
                         Max side (COLMAP)
                       </span>
                       <select
@@ -377,7 +377,7 @@ export default function ProjectDetail() {
                     </label>
 
                     <label className="text-xs">
-                      <span className="mb-1 block font-medium text-neutral-600">Execution</span>
+                      <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Execution</span>
                       <select
                         value={newRunTarget}
                         onChange={(event) =>
@@ -398,7 +398,7 @@ export default function ProjectDetail() {
                     {newRunBusy ? "Creating run…" : "Create run"}
                   </button>
                   {newRunError && (
-                    <p className="mt-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+                    <p className="mt-2 rounded-sm border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-2 text-xs text-red-700 dark:text-red-300">
                       {newRunError}
                     </p>
                   )}
@@ -406,7 +406,7 @@ export default function ProjectDetail() {
               )}
               <form
                 onSubmit={handleImport}
-                className="flex flex-wrap items-center gap-2 border-b border-neutral-200 bg-neutral-50 px-3 py-2"
+                className="flex flex-wrap items-center gap-2 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900 px-3 py-2"
               >
                 <input
                   value={sourceDir}
@@ -418,25 +418,25 @@ export default function ProjectDetail() {
                 <button type="submit" disabled={importing || !sourceDir.trim()} className="btn">
                   {importing ? "Importing…" : "Import run"}
                 </button>
-                <span className="hidden text-[11px] text-neutral-500 xl:inline">
+                <span className="hidden text-[11px] text-neutral-500 dark:text-neutral-400 xl:inline">
                   Imports a Kaggle bundle (result_manifest.json, metrics, logs, PLY) from the imports
                   folder.
                 </span>
-                {importError && <span className="text-xs text-red-700">{importError}</span>}
+                {importError && <span className="text-xs text-red-700 dark:text-red-300">{importError}</span>}
               </form>
               {actionError && (
-                <p className="m-2 rounded-sm border border-red-300 bg-red-50 p-2 text-xs text-red-700">
+                <p className="m-2 rounded-sm border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-2 text-xs text-red-700 dark:text-red-300">
                   {actionError}
                 </p>
               )}
               {sortedRuns.length === 0 ? (
-                <p className="p-3 text-xs text-neutral-500">
+                <p className="p-3 text-xs text-neutral-500 dark:text-neutral-400">
                   No runs yet. Upload images to create a dataset and start a reconstruction run.
                 </p>
               ) : (
                 <table className="w-full min-w-[420px] text-left text-xs">
-                  <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
-                    <tr className="border-b border-neutral-200">
+                  <thead className="sticky top-0 bg-neutral-50 dark:bg-neutral-900 text-[10px] uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    <tr className="border-b border-neutral-200 dark:border-neutral-800">
                       <th className="px-3 py-1.5 font-medium">Run</th>
                       <th className="px-3 py-1.5 font-medium">Status</th>
                       <th className="px-3 py-1.5 font-medium">Created</th>
@@ -451,7 +451,7 @@ export default function ProjectDetail() {
                         <tr
                           key={run.id}
                           {...rowActivation(() => navigate(`/runs/${run.id}`))}
-                          className={`border-t border-neutral-100 hover:bg-neutral-50 ${clickableRowClass}`}
+                          className={`border-t border-neutral-100 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 ${clickableRowClass}`}
                         >
                           <td className="px-3 py-1.5">
                             <Link
@@ -461,11 +461,11 @@ export default function ProjectDetail() {
                             >
                               {shortId(run.id)}
                             </Link>
-                            <span className="ml-1.5 font-mono text-[11px] text-neutral-500">
+                            <span className="ml-1.5 font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
                               {run.method}
                             </span>
                             {run.config?.external === true && (
-                              <span className="ml-1.5 rounded-sm border border-neutral-400 px-1 text-[10px] uppercase text-neutral-600">
+                              <span className="ml-1.5 rounded-sm border border-neutral-400 dark:border-neutral-600 px-1 text-[10px] uppercase text-neutral-600 dark:text-neutral-400">
                                 imported
                               </span>
                             )}
@@ -473,9 +473,9 @@ export default function ProjectDetail() {
                           <td className="px-3 py-1.5">
                             <StatusBadge status={run.status} />
                           </td>
-                          <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-neutral-600">
+                          <td className="whitespace-nowrap px-3 py-1.5 font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
                             {formatDate(run.created_at)}
-                            <div className="text-[10px] text-neutral-400">
+                            <div className="text-[10px] text-neutral-400 dark:text-neutral-500">
                               → {formatDate(run.finished_at)}
                             </div>
                           </td>
@@ -527,13 +527,13 @@ export default function ProjectDetail() {
             </header>
             <div className="min-h-0 flex-1 overflow-auto">
               {datasets.length === 0 ? (
-                <p className="p-3 text-xs text-neutral-500">
+                <p className="p-3 text-xs text-neutral-500 dark:text-neutral-400">
                   No datasets yet. Upload images to create one.
                 </p>
               ) : (
                 <table className="w-full min-w-[320px] text-left text-xs">
-                  <thead className="sticky top-0 bg-neutral-50 text-[10px] uppercase tracking-wider text-neutral-500">
-                    <tr className="border-b border-neutral-200">
+                  <thead className="sticky top-0 bg-neutral-50 dark:bg-neutral-900 text-[10px] uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    <tr className="border-b border-neutral-200 dark:border-neutral-800">
                       <th className="px-3 py-1.5 font-medium">Dataset</th>
                       <th className="px-3 py-1.5 font-medium">Status</th>
                       <th className="px-3 py-1.5 text-right font-medium">Images</th>
@@ -543,16 +543,16 @@ export default function ProjectDetail() {
                     {datasets.map((dataset) => (
                       <tr
                         key={dataset.id}
-                        className="border-t border-neutral-100 hover:bg-neutral-50"
+                        className="border-t border-neutral-100 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
                       >
                         <td className="px-3 py-1.5">
                           <div className="truncate" title={dataset.name}>
-                            <span className="font-mono text-[11px] text-neutral-500">
+                            <span className="font-mono text-[11px] text-neutral-500 dark:text-neutral-400">
                               {shortId(dataset.id)}
                             </span>{" "}
                             {dataset.name}
                           </div>
-                          <div className="font-mono text-[10px] text-neutral-400">
+                          <div className="font-mono text-[10px] text-neutral-400 dark:text-neutral-500">
                             {formatDate(dataset.created_at)}
                           </div>
                         </td>

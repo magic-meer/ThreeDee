@@ -108,13 +108,13 @@ function statusLabel(image: PreparedImage): string {
 function statusClasses(image: PreparedImage): string {
   switch (image.status) {
     case "pending":
-      return "text-gray-500";
+      return "text-gray-500 dark:text-gray-400";
     case "converting":
-      return "text-blue-700";
+      return "text-blue-700 dark:text-blue-300";
     case "ready":
-      return "text-green-700";
+      return "text-green-700 dark:text-green-300";
     case "error":
-      return "text-red-700";
+      return "text-red-700 dark:text-red-300";
   }
 }
 
@@ -560,7 +560,7 @@ export default function UploadPage() {
   if (!projectId) {
     return (
       <div className="p-6">
-        <p className="rounded border border-red-300 bg-red-50 p-3 text-red-700">
+        <p className="rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-red-700 dark:text-red-300">
           Missing project id in the URL.
         </p>
       </div>
@@ -574,7 +574,7 @@ export default function UploadPage() {
 
   return (
     <div className="mx-auto max-w-4xl p-6">
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-gray-500 dark:text-gray-400">
         <Link to={`/projects/${projectId}`} className="underline">
           Project
         </Link>{" "}
@@ -590,10 +590,10 @@ export default function UploadPage() {
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
         className={`rounded border-2 border-dashed p-8 text-center ${
-          dragging ? "border-blue-500 bg-blue-50" : "border-gray-300"
+          dragging ? "border-blue-500 bg-blue-50 dark:bg-blue-950/40" : "border-gray-300 dark:border-neutral-700"
         }`}
       >
-        <p className="mb-2 text-gray-700">
+        <p className="mb-2 text-gray-700 dark:text-gray-300">
           Drag and drop images, a whole folder, or one video here. Images are re-encoded to
           JPEG before upload; a video is sent as-is and split into frames on the worker.
         </p>
@@ -601,14 +601,14 @@ export default function UploadPage() {
           <button
             type="button"
             onClick={() => filesInputRef.current?.click()}
-            className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100"
+            className="rounded border border-gray-300 dark:border-neutral-700 px-3 py-1 text-sm hover:bg-gray-100 dark:hover:bg-neutral-800"
           >
             Choose files
           </button>
           <button
             type="button"
             onClick={() => folderInputRef.current?.click()}
-            className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100"
+            className="rounded border border-gray-300 dark:border-neutral-700 px-3 py-1 text-sm hover:bg-gray-100 dark:hover:bg-neutral-800"
           >
             Choose folder
           </button>
@@ -631,7 +631,7 @@ export default function UploadPage() {
       </div>
 
       {notices.length > 0 && (
-        <ul className="mt-3 list-disc space-y-1 rounded border border-amber-300 bg-amber-50 p-3 pl-8 text-sm text-amber-800">
+        <ul className="mt-3 list-disc space-y-1 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 pl-8 text-sm text-amber-800 dark:text-amber-200">
           {notices.map((notice, index) => (
             <li key={`${index}-${notice}`}>{notice}</li>
           ))}
@@ -639,19 +639,19 @@ export default function UploadPage() {
       )}
 
       {datasetsError && (
-        <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+        <p className="mt-3 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-800 dark:text-amber-200">
           Could not list existing datasets: {datasetsError}
         </p>
       )}
 
       {video && (
-        <div className="mt-4 flex items-center gap-3 rounded border border-gray-200 px-3 py-2 text-sm">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-gray-200 bg-gray-50 text-xs text-gray-500">
+        <div className="mt-4 flex items-center gap-3 rounded border border-gray-200 dark:border-neutral-800 px-3 py-2 text-sm">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-gray-200 dark:border-neutral-800 bg-gray-50 dark:bg-neutral-800/60 text-xs text-gray-500 dark:text-gray-400">
             video
           </span>
           <div className="min-w-0 flex-1">
             <p className="truncate">{video.name}</p>
-            <p className="text-xs text-gray-500">
+            <p className="text-xs text-gray-500 dark:text-gray-400">
               {formatBytes(video.size)} · duration unknown · sent as-is, frames are extracted on
               the worker
             </p>
@@ -659,7 +659,7 @@ export default function UploadPage() {
           <button
             type="button"
             onClick={removeVideo}
-            className="shrink-0 text-gray-600 underline"
+            className="shrink-0 text-gray-600 dark:text-gray-400 underline"
           >
             Remove
           </button>
@@ -667,16 +667,16 @@ export default function UploadPage() {
       )}
 
       {images.length > 0 && (
-        <div className="mt-4 rounded border border-gray-200">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 px-3 py-2">
+        <div className="mt-4 rounded border border-gray-200 dark:border-neutral-800">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 dark:border-neutral-800 px-3 py-2">
             <h2 className="font-semibold">Selected images ({images.length})</h2>
             <div className="flex flex-wrap items-center gap-3 text-sm">
-              <label className="flex items-center gap-1 text-gray-700">
+              <label className="flex items-center gap-1 text-gray-700 dark:text-gray-300">
                 Max side
                 <select
                   value={convertMaxSide}
                   onChange={(event) => handleConvertMaxSide(Number(event.target.value))}
-                  className="rounded border border-gray-300 px-1 py-0.5"
+                  className="rounded border border-gray-300 dark:border-neutral-700 px-1 py-0.5"
                 >
                   {MAX_SIDE_CHOICES.map((size) => (
                     <option key={size} value={size}>
@@ -690,13 +690,13 @@ export default function UploadPage() {
                   {paused ? "Resume conversion" : "Pause conversion"}
                 </button>
               )}
-              <button type="button" onClick={clearImages} className="text-gray-600 underline">
+              <button type="button" onClick={clearImages} className="text-gray-600 dark:text-gray-400 underline">
                 Clear
               </button>
             </div>
           </div>
 
-          <div className="border-b border-gray-100 px-3 py-2 text-sm">
+          <div className="border-b border-gray-100 dark:border-neutral-800 px-3 py-2 text-sm">
             <p>
               {summary.ready} converted, {summary.failed} failed
               {remaining > 0 ? `, ${remaining} remaining` : ""}
@@ -705,7 +705,7 @@ export default function UploadPage() {
                 : ""}
             </p>
             {summary.failures.length > 0 && (
-              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-red-700">
+              <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-red-700 dark:text-red-300">
                 {summary.failures.slice(0, 10).map((failure, index) => (
                   <li key={`${index}-${failure.name}-${failure.error}`}>
                     {failure.name}: {failure.error}
@@ -718,7 +718,7 @@ export default function UploadPage() {
             )}
           </div>
 
-          <ul className="max-h-80 divide-y divide-gray-100 overflow-auto">
+          <ul className="max-h-80 divide-y divide-gray-100 dark:divide-neutral-800 overflow-auto">
             {images.map((image) => (
               <li key={image.id} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <img
@@ -728,11 +728,11 @@ export default function UploadPage() {
                     // HEIC and friends cannot be previewed by most browsers.
                     event.currentTarget.style.display = "none";
                   }}
-                  className="h-10 w-10 shrink-0 rounded border border-gray-200 object-cover"
+                  className="h-10 w-10 shrink-0 rounded border border-gray-200 dark:border-neutral-800 object-cover"
                 />
                 <div className="min-w-0 flex-1">
                   <p className="truncate">{image.file.name}</p>
-                  <p className="text-xs text-gray-500">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
                     {formatBytes(image.file.size)} original
                     {image.status === "ready" && image.converted
                       ? ` · ${image.width}×${image.height} JPEG · ${formatBytes(image.converted.size)}`
@@ -746,7 +746,7 @@ export default function UploadPage() {
                 <button
                   type="button"
                   onClick={() => removeImage(image.id)}
-                  className="shrink-0 text-gray-600 underline"
+                  className="shrink-0 text-gray-600 dark:text-gray-400 underline"
                 >
                   Remove
                 </button>
@@ -761,7 +761,7 @@ export default function UploadPage() {
           type="button"
           onClick={handleUpload}
           disabled={(!video && readyCount === 0) || busy}
-          className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
+          className="rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300"
         >
           {busy
             ? "Uploading files…"
@@ -772,25 +772,25 @@ export default function UploadPage() {
                 : `Upload ${readyCount} converted image${readyCount === 1 ? "" : "s"}`}
         </button>
         {busy && (
-          <span className="text-sm text-gray-600">
+          <span className="text-sm text-gray-600 dark:text-gray-400">
             Waiting for the server to validate and store the files. No progress percentage is
             shown because the API does not report one.
           </span>
         )}
         {!busy && remaining > 0 && readyCount > 0 && (
-          <span className="text-sm text-gray-600">
+          <span className="text-sm text-gray-600 dark:text-gray-400">
             {remaining} image(s) are still being converted and will not be uploaded.
           </span>
         )}
         {!busy && readyCount === 0 && images.length > 0 && remaining === 0 && (
-          <span className="text-sm text-red-700">
+          <span className="text-sm text-red-700 dark:text-red-300">
             No image converted successfully; remove the failed ones or add more.
           </span>
         )}
       </div>
 
       {dataset && (
-        <p className="mt-3 text-sm text-gray-600">
+        <p className="mt-3 text-sm text-gray-600 dark:text-gray-400">
           Dataset <span className="font-mono">{dataset.id}</span> ·{" "}
           {dataset.source_type === "video"
             ? "video capture"
@@ -799,7 +799,7 @@ export default function UploadPage() {
       )}
 
       {error && (
-        <div className="mt-4 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+        <div className="mt-4 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
           <p className="font-semibold">Upload failed</p>
           <p>{error}</p>
           {dataset && (
@@ -812,7 +812,7 @@ export default function UploadPage() {
       )}
 
       {uploadResult && (
-        <div className="mt-4 rounded border border-green-300 bg-green-50 p-3 text-sm text-green-800">
+        <div className="mt-4 rounded border border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-950/40 p-3 text-sm text-green-800 dark:text-green-300">
           <p className="font-semibold">
             Uploaded {uploadResult.uploaded} file(s). Dataset now has{" "}
             {uploadResult.image_count} image(s).
@@ -834,9 +834,9 @@ export default function UploadPage() {
       )}
 
       {runDataset && (
-        <section className="mt-8 border-t border-gray-200 pt-6">
+        <section className="mt-8 border-t border-gray-200 dark:border-neutral-800 pt-6">
           <h2 className="mb-1 text-xl font-bold">Configure reconstruction run</h2>
-          <p className="mb-4 text-sm text-gray-600">
+          <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
             Runs are scene-specific and can take a long time. The run page shows the real
             status, logs and metrics reported by the worker.
           </p>
@@ -848,7 +848,7 @@ export default function UploadPage() {
                 <select
                   value={runDataset.id}
                   onChange={(event) => setRunDatasetId(event.target.value)}
-                  className="w-full rounded border border-gray-300 px-2 py-1.5 sm:w-96"
+                  className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5 sm:w-96"
                 >
                   {selectableDatasets.map((item) => (
                     <option key={item.id} value={item.id}>
@@ -859,7 +859,7 @@ export default function UploadPage() {
                     </option>
                   ))}
                 </select>
-                <span className="mt-1 block text-xs text-gray-500">
+                <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                   The run trains on this dataset's images, or on frames extracted from its
                   video.
                 </span>
@@ -870,7 +870,7 @@ export default function UploadPage() {
               <select
                 value={method}
                 onChange={(event) => setMethod(event.target.value)}
-                className="w-full rounded border border-gray-300 px-2 py-1.5"
+                className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
               >
                 {METHODS.map((item) => (
                   <option key={item.value} value={item.value}>
@@ -879,7 +879,7 @@ export default function UploadPage() {
                   </option>
                 ))}
               </select>
-              <span className="mt-1 block text-xs text-gray-500">
+              <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                 {METHODS.find((item) => item.value === method)?.hint}
               </span>
             </label>
@@ -892,7 +892,7 @@ export default function UploadPage() {
                 step={1}
                 value={iterations}
                 onChange={(event) => setIterations(event.target.value)}
-                className="w-full rounded border border-gray-300 px-2 py-1.5"
+                className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
               />
               <div className="mt-1 flex flex-wrap gap-1">
                 {ITERATION_PRESETS.map((preset) => (
@@ -902,8 +902,8 @@ export default function UploadPage() {
                     onClick={() => setIterations(String(preset.value))}
                     className={`rounded border px-2 py-0.5 text-xs ${
                       Number(iterations) === preset.value
-                        ? "border-gray-900 bg-gray-900 text-white"
-                        : "border-gray-300 text-gray-700 hover:bg-gray-100"
+                        ? "border-gray-900 bg-gray-900 text-white dark:border-neutral-100 dark:bg-neutral-100 dark:text-neutral-900"
+                        : "border-gray-300 dark:border-neutral-700 text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-neutral-800"
                     }`}
                   >
                     {preset.value.toLocaleString()}
@@ -911,7 +911,7 @@ export default function UploadPage() {
                   </button>
                 ))}
               </div>
-              <span className="mt-1 block text-xs text-gray-500">
+              <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                 More iterations refine the scene but take proportionally longer.
               </span>
             </div>
@@ -919,7 +919,7 @@ export default function UploadPage() {
             <label className="text-sm">
               <span className="mb-1 block font-medium">
                 Stride
-                <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                <span className="ml-2 rounded border border-green-600 dark:border-green-500 bg-green-50 dark:bg-green-950/40 px-1 text-xs font-normal text-green-700 dark:text-green-300">
                   recommended {RECOMMENDED_STRIDE}
                 </span>
               </span>
@@ -935,7 +935,7 @@ export default function UploadPage() {
                 />
                 <span className="w-6 text-right font-mono">{stride}</span>
               </span>
-              <span className="mt-1 block text-xs text-gray-500">
+              <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                 Take every Nth image for COLMAP: a higher stride means fewer images and faster
                 preprocessing.
               </span>
@@ -946,7 +946,7 @@ export default function UploadPage() {
               <select
                 value={runMaxSide}
                 onChange={(event) => setRunMaxSide(Number(event.target.value))}
-                className="w-full rounded border border-gray-300 px-2 py-1.5"
+                className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
               >
                 {MAX_SIDE_CHOICES.map((size) => (
                   <option key={size} value={size}>
@@ -954,7 +954,7 @@ export default function UploadPage() {
                   </option>
                 ))}
               </select>
-              <span className="mt-1 block text-xs text-gray-500">
+              <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                 Longest side COLMAP works at; smaller is faster and less accurate.
               </span>
             </label>
@@ -964,14 +964,14 @@ export default function UploadPage() {
                 <label className="text-sm">
                   <span className="mb-1 block font-medium">
                     Frames per second
-                    <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                    <span className="ml-2 rounded border border-green-600 dark:border-green-500 bg-green-50 dark:bg-green-950/40 px-1 text-xs font-normal text-green-700 dark:text-green-300">
                       recommended {RECOMMENDED_VIDEO_FPS}
                     </span>
                   </span>
                   <select
                     value={videoFps}
                     onChange={(event) => setVideoFps(Number(event.target.value))}
-                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                    className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
                   >
                     {VIDEO_FPS_CHOICES.map((value) => (
                       <option key={value} value={value}>
@@ -979,7 +979,7 @@ export default function UploadPage() {
                       </option>
                     ))}
                   </select>
-                  <span className="mt-1 block text-xs text-gray-500">
+                  <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                     How many frames are sampled per second of video.
                   </span>
                 </label>
@@ -987,14 +987,14 @@ export default function UploadPage() {
                 <label className="text-sm">
                   <span className="mb-1 block font-medium">
                     Max frames
-                    <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                    <span className="ml-2 rounded border border-green-600 dark:border-green-500 bg-green-50 dark:bg-green-950/40 px-1 text-xs font-normal text-green-700 dark:text-green-300">
                       recommended {RECOMMENDED_VIDEO_MAX_FRAMES}
                     </span>
                   </span>
                   <select
                     value={videoMaxFrames}
                     onChange={(event) => setVideoMaxFrames(Number(event.target.value))}
-                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                    className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
                   >
                     {VIDEO_MAX_FRAME_CHOICES.map((value) => (
                       <option key={value} value={value}>
@@ -1002,7 +1002,7 @@ export default function UploadPage() {
                       </option>
                     ))}
                   </select>
-                  <span className="mt-1 block text-xs text-gray-500">
+                  <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                     More frames = better overlap but slower COLMAP.
                   </span>
                 </label>
@@ -1016,7 +1016,7 @@ export default function UploadPage() {
                 onChange={(event) =>
                   setExecutionTarget(event.target.value === "kaggle" ? "kaggle" : "local")
                 }
-                className="w-full rounded border border-gray-300 px-2 py-1.5 sm:w-72"
+                className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5 sm:w-72"
               >
                 <option value="local">Local worker</option>
                 <option value="kaggle" disabled={!kaggleAvailable}>
@@ -1025,7 +1025,7 @@ export default function UploadPage() {
               </select>
               <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
               {executionTarget === "kaggle" && (
-                <span className="mt-2 block rounded border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800">
+                <span className="mt-2 block rounded border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 p-2 text-xs text-blue-800 dark:text-blue-200">
                   Expect minutes of latency: Kaggle session startup plus training. Results are
                   pulled back into this run automatically.
                 </span>
@@ -1033,7 +1033,7 @@ export default function UploadPage() {
             </label>
 
             <details className="text-sm sm:col-span-2">
-              <summary className="cursor-pointer font-medium text-gray-700">
+              <summary className="cursor-pointer font-medium text-gray-700 dark:text-gray-300">
                 Advanced options
               </summary>
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
@@ -1045,9 +1045,9 @@ export default function UploadPage() {
                     step={1}
                     value={smokeStride}
                     onChange={(event) => setSmokeStride(event.target.value)}
-                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                    className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
                   />
-                  <span className="mt-1 block text-xs text-gray-500">
+                  <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                     Image stride for the Kaggle smoke-test pass (default {DEFAULT_SMOKE_STRIDE}).
                   </span>
                 </label>
@@ -1060,9 +1060,9 @@ export default function UploadPage() {
                     value={cudaDevice}
                     onChange={(event) => setCudaDevice(event.target.value)}
                     placeholder="e.g. 0"
-                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                    className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5"
                   />
-                  <span className="mt-1 block text-xs text-gray-500">
+                  <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
                     Only used by GPU methods.
                   </span>
                 </label>
@@ -1074,19 +1074,19 @@ export default function UploadPage() {
             type="button"
             onClick={handleCreateRun}
             disabled={runBusy}
-            className="mt-4 rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50"
+            className="mt-4 rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300"
           >
             {runBusy ? "Creating run…" : "Create run"}
           </button>
 
           {runError && (
-            <p className="mt-3 rounded border border-red-300 bg-red-50 p-3 text-sm text-red-700">
+            <p className="mt-3 rounded border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-sm text-red-700 dark:text-red-300">
               {runError}
             </p>
           )}
 
           {createdRun && (
-            <div className="mt-3 rounded border border-gray-200 p-3 text-sm">
+            <div className="mt-3 rounded border border-gray-200 dark:border-neutral-800 p-3 text-sm">
               <p>
                 Run created: <span className="font-mono">{createdRun.id}</span> · method{" "}
                 <span className="font-mono">{createdRun.method}</span> · status{" "}
