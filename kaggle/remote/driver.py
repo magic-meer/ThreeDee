@@ -44,7 +44,9 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 SOURCE_TYPES = {"images", "video"}
 MAX_VIDEO_FRAMES = 300
-VIDEO_FPS = 2
+# Dense sampling keeps consecutive frames overlapping for COLMAP; 2 fps left a
+# 6s phone clip with 5 frames and zero matches. The 300-frame cap still bounds it.
+VIDEO_FPS = 8
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
 CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
 BUNDLE_ARCHIVE = "bundle.zip"
