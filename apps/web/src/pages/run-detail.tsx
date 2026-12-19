@@ -52,12 +52,12 @@ function progressStageIndex(progress: Record<string, unknown>): number | null {
   const stage = typeof progress.stage === "string" ? progress.stage.toLowerCase() : "";
   if (!stage) return null;
   if (stage.includes("upload")) return 0;
-  if (stage.includes("queue")) return 1;
-  if (stage.includes("claim")) return 2;
+  if (stage.includes("queue") || stage.includes("wait")) return 1;
+  if (stage.includes("claim") || stage.includes("push")) return 2;
   if (stage.includes("train")) return 3;
   if (stage.includes("eval")) return 4;
-  if (stage.includes("render") || stage.includes("export")) return 5;
-  if (stage.includes("download")) return 6;
+  if (stage.includes("render") || stage.includes("export") || stage.includes("mesh")) return 5;
+  if (stage.includes("download") || stage.includes("import")) return 6;
   if (stage.includes("complet")) return 7;
   if (stage === "kaggle") {
     const kernel = typeof progress.kernel_status === "string" ? progress.kernel_status.toUpperCase() : "";
@@ -97,10 +97,9 @@ function statusStageIndex(status: string): number | null {
 export function deriveStages(run: Run): StageRow[] {
   const status = run.status.toUpperCase();
   const progress = run.progress ?? {};
-  const reached = Math.max(
-    progressStageIndex(progress) ?? -1,
-    statusStageIndex(status) ?? -1,
-  );
+  // A reported stage is the truth. The status is only a claim-level fallback:
+  // the worker sets TRAINING on claim even while the kernel is still queued.
+  const reached = progressStageIndex(progress) ?? statusStageIndex(status) ?? -1;
 
   if (status === "COMPLETED") {
     return RUN_STAGES.map((name) => ({ name, state: "done" as StageState }));
