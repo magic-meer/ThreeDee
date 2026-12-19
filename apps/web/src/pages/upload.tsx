@@ -12,6 +12,7 @@ import {
 import type { Dataset, KaggleStatus, Run, UploadResult } from "../lib/api";
 import KaggleStatusPanel, { kaggleDispatchBlockedReason } from "../components/kaggle-status";
 import { formatBytes } from "../lib/format";
+import { describeEstimate, estimateRun } from "../lib/estimate";
 import {
   DEFAULT_MAX_SIDE,
   MAX_SIDE_CHOICES,
@@ -571,6 +572,10 @@ export default function UploadPage() {
   const remaining = summary.pending + summary.converting;
   const readyCount = summary.ready;
   const kaggleAvailable = kaggleDispatchBlockedReason(kaggleStatus, kaggleError) === null;
+  const runEstimate = estimateRun(
+    { method, iterations: Number(iterations), max_num_iterations: Number(iterations), stride },
+    { imageCount: runDataset?.image_count ?? 0, executionTarget },
+  );
 
   return (
     <div className="mx-auto max-w-4xl p-6">
@@ -1069,6 +1074,13 @@ export default function UploadPage() {
               </div>
             </details>
           </div>
+
+          <p
+            className="mt-4 text-sm text-gray-600 dark:text-gray-400"
+            title={runEstimate?.basis.join("\n")}
+          >
+            {runEstimate ? describeEstimate(runEstimate) : "Estimate unavailable."}
+          </p>
 
           <button
             type="button"

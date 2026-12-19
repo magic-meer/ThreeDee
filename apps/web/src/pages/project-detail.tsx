@@ -17,6 +17,7 @@ import {
 } from "../lib/api";
 import type { Dataset, KaggleStatus, Project, Run } from "../lib/api";
 import { formatDate, shortId } from "../lib/format";
+import { describeEstimate, estimateRun } from "../lib/estimate";
 import { MAX_SIDE_CHOICES } from "../lib/image-prep";
 import { clickableRowClass, rowActivation } from "../lib/rows";
 
@@ -242,6 +243,13 @@ export default function ProjectDetail() {
 
   const sortedRuns = sortRunsNewestFirst(runs);
   const kaggleAvailable = kaggleDispatchBlockedReason(kaggleStatus, kaggleError) === null;
+  const newRunEstimate = estimateRun(
+    { method: newRunMethod, iterations: newRunIterations, stride: newRunStride },
+    {
+      imageCount: datasets.find((item) => item.id === newRunDatasetId)?.image_count ?? 0,
+      executionTarget: newRunTarget,
+    },
+  );
 
   return (
     <div className="flex flex-col xl:h-full xl:min-h-0">
@@ -393,6 +401,13 @@ export default function ProjectDetail() {
                       <KaggleStatusPanel status={kaggleStatus} error={kaggleError} />
                     </label>
                   </div>
+
+                  <p
+                    className="mt-3 text-xs text-neutral-500 dark:text-neutral-400"
+                    title={newRunEstimate?.basis.join("\n")}
+                  >
+                    {newRunEstimate ? describeEstimate(newRunEstimate) : "Estimate unavailable."}
+                  </p>
 
                   <button type="submit" disabled={newRunBusy} className="btn-primary mt-3">
                     {newRunBusy ? "Creating run…" : "Create run"}

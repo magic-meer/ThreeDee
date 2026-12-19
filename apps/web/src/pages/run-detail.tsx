@@ -13,10 +13,12 @@ import {
   getRunLogs,
   getRunMetrics,
   isNotFound,
+  listDatasets,
   retryRun,
 } from "../lib/api";
 import type { Artifact, MissingArtifact, Run } from "../lib/api";
 import { elapsedSeconds, formatBytes, formatDate, formatDuration } from "../lib/format";
+import { describeEstimate, estimateRun, formatEstimateSpan } from "../lib/estimate";
 
 const POLL_INTERVAL_MS = 3000;
 const MAX_REFRESH_FAILURES = 3;
@@ -336,10 +338,14 @@ export default function RunDetail() {
   const [downloadedPaths, setDownloadedPaths] = useState<Set<string>>(() => new Set());
   const [fetchingPath, setFetchingPath] = useState<string | null>(null);
   const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({});
+  const [now, setNow] = useState(() => Date.now());
+  const [datasetImageCount, setDatasetImageCount] = useState(0);
 
   const logRef = useRef<HTMLPreElement | null>(null);
   const runIdRef = useRef<string | undefined>(runId);
   const downloadAbortRef = useRef<AbortController | null>(null);
+  const timerAnchor = run?.started_at ?? run?.created_at ?? null;
+  const timerFrozenAt = run?.finished_at ?? null;
 
   const load = useCallback(async (): Promise<Run | null> => {
     if (!runId) return null;
@@ -449,6 +455,36 @@ export default function RunDetail() {
       downloadAbortRef.current = null;
     };
   }, [load, runId]);
+
+  useEffect(() => {
+    // One second ticks only while the run is live; a finished run is frozen at
+    // finished_at and a run change clears the interval.
+    setNow(Date.now());
+    if (!timerAnchor || timerFrozenAt) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [runId, timerAnchor, timerFrozenAt]);
+
+  useEffect(() => {
+    // The run payload has no image count; the dataset is the only source for it.
+    setDatasetImageCount(0);
+    const datasetId = run?.dataset_id;
+    const projectId = run?.project_id;
+    if (!datasetId || !projectId) return;
+    let cancelled = false;
+    listDatasets(projectId)
+      .then((items) => {
+        if (!cancelled) {
+          setDatasetImageCount(items.find((item) => item.id === datasetId)?.image_count ?? 0);
+        }
+      })
+      .catch(() => {
+        // Unknown image count: the estimate stays unavailable rather than guessed.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [run?.dataset_id, run?.project_id]);
 
   useEffect(() => {
     const node = logRef.current;
@@ -711,6 +747,17 @@ export default function RunDetail() {
   const status = run.status.toUpperCase();
   const active = ACTIVE_STATUSES.has(status);
   const canRetry = status === "FAILED" || status === "CANCELLED" || status === "PENDING_GPU_VALIDATION";
+  const anchorMs = timerAnchor ? new Date(timerAnchor).getTime() : Number.NaN;
+  const clockEndMs = timerFrozenAt ? new Date(timerFrozenAt).getTime() : now;
+  const liveSeconds =
+    Number.isNaN(anchorMs) || Number.isNaN(clockEndMs)
+      ? null
+      : Math.max(0, (clockEndMs - anchorMs) / 1000);
+  const executionTarget = run.config?.execution_target === "kaggle" ? "kaggle" : "local";
+  const runEstimate = estimateRun(
+    { ...(run.config ?? {}), method: run.method },
+    { imageCount: datasetImageCount, executionTarget },
+  );
   const progress = summarizeProgress(run.progress ?? {});
   const stages = deriveStages(run);
   const barPercent =
@@ -748,6 +795,33 @@ export default function RunDetail() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={displayStatus(run)} />
+          {liveSeconds !== null && (
+            <span
+              className="font-mono text-sm tabular-nums text-gray-600 dark:text-gray-400"
+              title={`Started ${formatDate(timerAnchor)}`}
+            >
+              {formatDuration(liveSeconds)}
+            </span>
+          )}
+          {runEstimate ? (
+            <span
+              className="text-xs text-gray-500 dark:text-gray-400"
+              title={[describeEstimate(runEstimate), ...runEstimate.basis].join("\n")}
+            >
+              Est. {formatEstimateSpan(runEstimate.totalSeconds)}
+              {runEstimate.confidence === "low" ? " (low confidence)" : ""}
+              {timerFrozenAt !== null && liveSeconds !== null
+                ? ` · actual ${formatDuration(liveSeconds)}`
+                : ""}
+            </span>
+          ) : (
+            <span
+              className="text-xs text-gray-500 dark:text-gray-400"
+              title="Needs a known image count, iteration count and method"
+            >
+              estimate unavailable
+            </span>
+          )}
           {active && status !== "CANCELLING" && (
             <button
               type="button"

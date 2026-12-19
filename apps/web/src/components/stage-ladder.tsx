@@ -78,21 +78,6 @@ export function stageText(state: StageState): string {
   }
 }
 
-export function stageNote(state: StageState): string {
-  switch (state) {
-    case "done":
-      return "";
-    case "current":
-      return "current";
-    case "failed":
-      return "failed here";
-    case "cancelled":
-      return "cancelled here";
-    case "unknown":
-      return "not reported";
-  }
-}
-
 function stateLabel(state: StageState): string {
   switch (state) {
     case "done":
@@ -230,7 +215,7 @@ export default function StageLadder({ stages }: { stages: StageRow[] }) {
           return (
             <div key={rowIndex} className="flex flex-col gap-1">
               <div
-                className={`flex items-center gap-1.5 ${
+                className={`flex items-center justify-center gap-1.5 ${
                   row.direction === "rtl" ? "flex-row-reverse" : ""
                 }`}
               >
@@ -257,11 +242,6 @@ export default function StageLadder({ stages }: { stages: StageRow[] }) {
                         >
                           {stage.name}
                         </span>
-                        {stageNote(stage.state) && (
-                          <span className="text-[10px] uppercase tracking-wide text-gray-500 dark:text-gray-400">
-                            {stageNote(stage.state)}
-                          </span>
-                        )}
                       </div>
                       {next !== undefined && (
                         <Connector direction={row.direction} nextState={stages[next].state} />
