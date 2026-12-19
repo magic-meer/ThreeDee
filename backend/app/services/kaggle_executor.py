@@ -14,6 +14,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -108,11 +109,34 @@ def _is_unauthorized(exc: BaseException) -> bool:
     return getattr(response, "status_code", None) == 401
 
 
+def _short_error(exc: BaseException) -> str:
+    """One-line error that can never carry a credential."""
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    message = str(exc).strip()
+    message = message.splitlines()[0][:160] if message else ""
+    for token in (_env(KAGGLE_API_TOKEN_ENV), _env(KAGGLE_KEY_ENV)):
+        if token:
+            message = message.replace(token, "[redacted]")
+    detail = f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
+    return f"{detail}: {message}" if message else detail
+
+
+def _seconds(value: Any) -> int | None:
+    """Whole seconds from a timedelta (or a plain number); None when absent."""
+    if isinstance(value, timedelta):
+        return int(value.total_seconds())
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(value)
+    return None
+
+
 class KaggleClient:
     """Thin wrapper over the official ``KaggleApi`` (no shell, no stored token)."""
 
     def __init__(self, api: Any | None = None) -> None:
         self._api = api
+        self._quota: Any = None
+        self._quota_loaded = False
 
     def _client(self) -> Any:
         if self._api is None:
@@ -126,6 +150,36 @@ class KaggleClient:
             api.authenticate()
             self._api = api
         return self._api
+
+    def _quota_response(self) -> Any:
+        """The weekly accelerator quota; memoized so verify+quota share one call."""
+        if not self._quota_loaded:
+            self._quota = self._client().quota_view()
+            self._quota_loaded = True
+        return self._quota
+
+    def verify_credentials(self) -> tuple[bool, str | None]:
+        """Cheap authenticated call: (True, None) or (False, short error)."""
+        try:
+            self._quota_response()
+        except Exception as exc:
+            return False, _short_error(exc)
+        return True, None
+
+    def get_gpu_quota(self) -> dict[str, int | None]:
+        """Weekly GPU quota in seconds; fields Kaggle does not report stay None."""
+        try:
+            gpu = getattr(self._quota_response(), "gpu_quota", None)
+        except Exception:
+            gpu = None
+        used = _seconds(getattr(gpu, "time_used", None))
+        allowed = _seconds(getattr(gpu, "total_time_allowed", None))
+        remaining = allowed - used if used is not None and allowed is not None else None
+        return {
+            "used_seconds": used,
+            "allowed_seconds": allowed,
+            "remaining_seconds": remaining,
+        }
 
     def ensure_dataset(self, slug: str, files_dir: str | Path) -> str:
         """Write dataset metadata and upload the folder; returns owner/slug."""

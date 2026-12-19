@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app.api.routes import kaggle as kaggle_route
 from backend.app.db.session import init_db
 from backend.app.main import app
 from backend.app.services import kaggle_executor as kaggle
@@ -16,6 +18,7 @@ from backend.app.services.kaggle_executor import KaggleClient
 
 KAGGLE_ENV = (
     "KAGGLE_USERNAME",
+    "KAGGLE_API_TOKEN",
     "KAGGLE_KEY",
     "KAGGLE_EXECUTION_ENABLED",
     "KAGGLE_KERNEL_SLUG_PREFIX",
@@ -26,6 +29,7 @@ KAGGLE_ENV = (
 def clean_kaggle_env(monkeypatch):
     for name in KAGGLE_ENV:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(kaggle_route, "_status_cache", None)
 
 
 class FakeKaggleApi:
@@ -47,6 +51,22 @@ class FakeKaggleApi:
         }
         self.output_pattern: str | None = None
         self.version_error: Exception | None = None
+        self.quota_calls = 0
+        self.quota_error: Exception | None = None
+        self.quota_response = SimpleNamespace(
+            quota_refresh_time=None,
+            gpu_quota=SimpleNamespace(
+                time_used=timedelta(hours=1),
+                total_time_allowed=timedelta(hours=30),
+            ),
+            tpu_quota=None,
+        )
+
+    def quota_view(self) -> SimpleNamespace:
+        self.quota_calls += 1
+        if self.quota_error is not None:
+            raise self.quota_error
+        return self.quota_response
 
     def dataset_create_version(self, folder: str, version_notes: str) -> SimpleNamespace:
         if self.version_error is not None:
@@ -122,6 +142,57 @@ def test_execution_flag_and_prefix_from_env(monkeypatch):
     monkeypatch.setenv("KAGGLE_KERNEL_SLUG_PREFIX", "custom-prefix")
     assert kaggle.kaggle_execution_enabled() is True
     assert kaggle.kaggle_kernel_slug_prefix() == "custom-prefix"
+
+
+def test_verify_credentials_ok():
+    fake = FakeKaggleApi()
+
+    assert KaggleClient(api=fake).verify_credentials() == (True, None)
+    assert fake.quota_calls == 1
+
+
+def test_verify_credentials_reports_sdk_error():
+    fake = FakeKaggleApi()
+    fake.quota_error = RuntimeError("connection reset")
+
+    verified, error = KaggleClient(api=fake).verify_credentials()
+
+    assert verified is False
+    assert error is not None and "connection reset" in error
+
+
+def test_get_gpu_quota_parses_seconds():
+    fake = FakeKaggleApi()
+
+    assert KaggleClient(api=fake).get_gpu_quota() == {
+        "used_seconds": 3600,
+        "allowed_seconds": 108000,
+        "remaining_seconds": 104400,
+    }
+
+
+def test_get_gpu_quota_without_gpu_is_null():
+    fake = FakeKaggleApi()
+    fake.quota_response = SimpleNamespace(gpu_quota=None)
+
+    assert KaggleClient(api=fake).get_gpu_quota() == {
+        "used_seconds": None,
+        "allowed_seconds": None,
+        "remaining_seconds": None,
+    }
+
+
+def test_get_gpu_quota_partial_fields_stay_null():
+    fake = FakeKaggleApi()
+    fake.quota_response = SimpleNamespace(
+        gpu_quota=SimpleNamespace(time_used=timedelta(hours=2), total_time_allowed=None)
+    )
+
+    assert KaggleClient(api=fake).get_gpu_quota() == {
+        "used_seconds": 7200,
+        "allowed_seconds": None,
+        "remaining_seconds": None,
+    }
 
 
 def test_ensure_dataset_builds_slug_and_calls_api(tmp_path, monkeypatch):
@@ -235,7 +306,20 @@ def client(tmp_path, monkeypatch):
     test_client.close()
 
 
-def test_endpoint_reports_missing_configuration(client):
+def use_fake_kaggle(monkeypatch, fake: FakeKaggleApi) -> None:
+    monkeypatch.setattr(kaggle_route, "KaggleClient", lambda: KaggleClient(api=fake))
+
+
+def configure_kaggle(monkeypatch) -> None:
+    monkeypatch.setenv("KAGGLE_USERNAME", "alice")
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "KGAT_" + "0" * 32)
+    monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "true")
+
+
+def test_endpoint_reports_missing_configuration(client, monkeypatch):
+    fake = FakeKaggleApi()
+    use_fake_kaggle(monkeypatch, fake)
+
     response = client.get("/api/v1/system/kaggle")
 
     assert response.status_code == 200
@@ -244,7 +328,14 @@ def test_endpoint_reports_missing_configuration(client):
         "configured": False,
         "missing": ["KAGGLE_USERNAME", "KAGGLE_API_TOKEN"],
         "kernel_slug_prefix": "threedee-remote",
+        "verified": False,
+        "verification_error": None,
+        "gpu_quota": None,
+        "can_dispatch": False,
+        "min_gpu_seconds": 3600,
     }
+    # Unconfigured: Kaggle is never called.
+    assert fake.quota_calls == 0
 
 
 def test_endpoint_never_leaks_token(client, monkeypatch):
@@ -253,15 +344,94 @@ def test_endpoint_never_leaks_token(client, monkeypatch):
     monkeypatch.setenv("KAGGLE_KEY", token)
     monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "true")
     monkeypatch.setenv("KAGGLE_KERNEL_SLUG_PREFIX", "my-prefix")
+    fake = FakeKaggleApi()
+    fake.quota_error = RuntimeError(f"401 Unauthorized for {token}")
+    use_fake_kaggle(monkeypatch, fake)
 
     response = client.get("/api/v1/system/kaggle")
 
     assert response.status_code == 200
     body = response.json()
-    assert body == {
-        "enabled": True,
-        "configured": True,
-        "missing": [],
-        "kernel_slug_prefix": "my-prefix",
-    }
+    assert body["enabled"] is True
+    assert body["configured"] is True
+    assert body["missing"] == []
+    assert body["kernel_slug_prefix"] == "my-prefix"
+    assert body["verified"] is False
+    assert body["verification_error"]
+    assert body["gpu_quota"] is None
+    assert body["can_dispatch"] is False
     assert token not in response.text
+
+
+def test_endpoint_can_dispatch_with_enough_gpu_quota(client, monkeypatch):
+    configure_kaggle(monkeypatch)
+    use_fake_kaggle(monkeypatch, FakeKaggleApi())
+
+    body = client.get("/api/v1/system/kaggle").json()
+
+    assert body["verified"] is True
+    assert body["verification_error"] is None
+    assert body["gpu_quota"] == {
+        "used_seconds": 3600,
+        "allowed_seconds": 108000,
+        "remaining_seconds": 104400,
+    }
+    assert body["can_dispatch"] is True
+
+
+@pytest.mark.parametrize(
+    ("used", "expected_can_dispatch"),
+    [
+        (timedelta(hours=30) - timedelta(seconds=3600), True),
+        (timedelta(hours=30) - timedelta(seconds=3599), False),
+        (timedelta(hours=30), False),
+    ],
+)
+def test_endpoint_dispatch_gate_at_quota_boundary(client, monkeypatch, used, expected_can_dispatch):
+    configure_kaggle(monkeypatch)
+    fake = FakeKaggleApi()
+    fake.quota_response = SimpleNamespace(
+        gpu_quota=SimpleNamespace(time_used=used, total_time_allowed=timedelta(hours=30))
+    )
+    use_fake_kaggle(monkeypatch, fake)
+
+    body = client.get("/api/v1/system/kaggle").json()
+
+    assert body["verified"] is True
+    assert body["can_dispatch"] is expected_can_dispatch
+
+
+def test_endpoint_requires_enabled_flag_for_dispatch(client, monkeypatch):
+    configure_kaggle(monkeypatch)
+    monkeypatch.setenv("KAGGLE_EXECUTION_ENABLED", "false")
+    use_fake_kaggle(monkeypatch, FakeKaggleApi())
+
+    body = client.get("/api/v1/system/kaggle").json()
+
+    assert body["verified"] is True
+    assert body["can_dispatch"] is False
+
+
+def test_endpoint_caches_verification_and_quota(client, monkeypatch):
+    configure_kaggle(monkeypatch)
+    fake = FakeKaggleApi()
+    use_fake_kaggle(monkeypatch, fake)
+
+    first = client.get("/api/v1/system/kaggle").json()
+    second = client.get("/api/v1/system/kaggle").json()
+
+    assert first == second
+    assert fake.quota_calls == 1
+
+
+def test_endpoint_does_not_cache_failures(client, monkeypatch):
+    configure_kaggle(monkeypatch)
+    fake = FakeKaggleApi()
+    fake.quota_error = RuntimeError("temporary outage")
+    use_fake_kaggle(monkeypatch, fake)
+
+    assert client.get("/api/v1/system/kaggle").json()["verified"] is False
+
+    fake.quota_error = None
+    assert client.get("/api/v1/system/kaggle").json()["verified"] is True
+    assert fake.quota_calls == 2
