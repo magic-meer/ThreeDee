@@ -3,7 +3,8 @@
 A run selects Kaggle through its ``config_json``::
 
     {"execution_target": "kaggle", "iterations": 30000, "stride": 1,
-     "max_side": 1600, "smoke_stride": 8}
+     "max_side": 1600, "smoke_stride": 8,
+     "video_fps": 8, "video_max_frames": 300}  # video captures only, optional
 
 This module builds the capture dataset bundle and kernel directory, copies the
 downloaded output bundle into the run directory, and records its metrics and
@@ -112,13 +113,19 @@ def kaggle_config(run: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]
             "KAGGLE_INVALID_CONFIG",
             f"method {method!r} is not supported on Kaggle (nerfacto, splatfacto)",
         )
-    return {
+    driver_config = {
         "method": method,
         "iterations": _positive_int(config, "iterations", DEFAULT_ITERATIONS),
         "stride": _positive_int(config, "stride", DEFAULT_STRIDE),
         "max_side": _positive_int(config, "max_side", DEFAULT_MAX_SIDE),
         "smoke_stride": _positive_int(config, "smoke_stride", DEFAULT_SMOKE_STRIDE),
     }
+    # Video capture treatment: passed through only when the run sets it, so
+    # the driver's own defaults (8 fps, 300 frames) stay authoritative.
+    for name in ("video_fps", "video_max_frames"):
+        if name in config:
+            driver_config[name] = _positive_int(config, name, 1)
+    return driver_config
 
 
 def _archive_member(name: str) -> zipfile.ZipInfo:

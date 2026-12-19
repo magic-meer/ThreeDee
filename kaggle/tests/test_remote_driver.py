@@ -132,6 +132,54 @@ def test_unknown_source_type_is_rejected(tmp_path: Path) -> None:
         driver.load_config(dataset)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("video_fps", 0),
+        ("video_fps", 31),
+        ("video_fps", True),
+        ("video_fps", "8"),
+        ("video_max_frames", 0),
+        ("video_max_frames", 1001),
+        ("video_max_frames", False),
+        ("video_max_frames", 8.5),
+    ],
+)
+def test_video_frame_options_are_range_checked(tmp_path: Path, field: str, value) -> None:
+    dataset = _video_dataset(tmp_path)
+    (dataset / "config.json").write_text(
+        json.dumps({**CONFIG, "source_type": "video", field: value}), encoding="utf-8"
+    )
+
+    with pytest.raises(driver.RemoteError, match=f"{field} must be an integer between"):
+        driver.load_config(dataset)
+
+
+def test_video_frame_options_reach_extraction(tmp_path: Path, monkeypatch) -> None:
+    dataset = _video_dataset(tmp_path)
+    (dataset / "config.json").write_text(
+        json.dumps({**CONFIG, "source_type": "video", "video_fps": 4, "video_max_frames": 120}),
+        encoding="utf-8",
+    )
+    calls: list[tuple[int, int]] = []
+
+    def fake_extract(video_path, output_dir, max_frames=driver.MAX_VIDEO_FRAMES, fps=driver.VIDEO_FPS):
+        calls.append((max_frames, fps))
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        (output / "f_00001.jpg").write_bytes(b"jpeg")
+        return 1
+
+    monkeypatch.setattr(driver, "extract_video_frames", fake_extract)
+
+    config = driver.load_config(dataset)
+    frames, summary = driver.resolve_source_images(dataset, config, tmp_path / "work")
+
+    assert calls == [(120, 4)]
+    assert [path.name for path in frames] == ["f_00001.jpg"]
+    assert summary["max_frames"] == 120
+
+
 def test_video_capture_extracts_frames_before_prepare(tmp_path: Path, monkeypatch) -> None:
     dataset = _video_dataset(tmp_path)
     work = tmp_path / "work"

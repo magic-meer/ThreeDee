@@ -8,7 +8,9 @@ Input (mounted read-only): /kaggle/input/<dataset-slug>/ in either layout:
     images/*.{jpg,png} or video/<file>
     config.json  {"method": "splatfacto"|"nerfacto", "iterations": int,
                   "stride": int, "max_side": int, "smoke_stride": int,
-                  "source_type": "images"|"video" (optional, default images)}
+                  "source_type": "images"|"video" (optional, default images),
+                  "video_fps": int, "video_max_frames": int
+                  (optional, video only, defaults 8 and 300)}
 Output: /kaggle/working/output/ (result_manifest.json, summary.json,
 eval_metrics.json, splat.ply for splatfacto, logs/).
 
@@ -47,6 +49,8 @@ MAX_VIDEO_FRAMES = 300
 # Dense sampling keeps consecutive frames overlapping for COLMAP; 2 fps left a
 # 6s phone clip with 5 frames and zero matches. The 300-frame cap still bounds it.
 VIDEO_FPS = 8
+# Optional video knobs in config.json, validated as (minimum, maximum) when present.
+CONFIG_VIDEO_INT_RANGES = {"video_fps": (1, 30), "video_max_frames": (1, 1000)}
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
 CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
 BUNDLE_ARCHIVE = "bundle.zip"
@@ -202,6 +206,14 @@ def load_config(dataset_dir: Path) -> dict[str, Any]:
         raise RemoteError(
             f"{path}: source_type must be one of {sorted(SOURCE_TYPES)}, got {source_type!r}"
         )
+    for name, (minimum, maximum) in CONFIG_VIDEO_INT_RANGES.items():
+        if name not in payload:
+            continue
+        value = payload[name]
+        if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
+            raise RemoteError(
+                f"{path}: {name} must be an integer between {minimum} and {maximum}, got {value!r}"
+            )
     return payload
 
 
@@ -304,6 +316,8 @@ def resolve_source_images(
     if config.get("source_type", "images") != "video":
         return dataset_images(dataset_dir), None
     videos = dataset_videos(dataset_dir)
+    fps = config.get("video_fps", VIDEO_FPS)
+    max_frames = config.get("video_max_frames", MAX_VIDEO_FRAMES)
     frames_dir = Path(work_dir) / "data" / "frames"
     # The driver re-executes itself under the GPU venv, so reuse frames
     # extracted by the first pass instead of failing on a non-empty directory.
@@ -315,14 +329,14 @@ def resolve_source_images(
     if frames:
         extracted = len(frames)
     else:
-        extracted = extract_video_frames(videos[0], frames_dir, max_frames=MAX_VIDEO_FRAMES)
+        extracted = extract_video_frames(videos[0], frames_dir, max_frames=max_frames, fps=fps)
         frames = sorted(path for path in frames_dir.glob("f_*.jpg") if path.is_file())
-    log(f"video frames ready: {extracted} (cap {MAX_VIDEO_FRAMES}) from {videos[0].name}")
+    log(f"video frames ready: {extracted} (fps {fps}, cap {max_frames}) from {videos[0].name}")
     return frames, {
         "source_type": "video",
         "video": videos[0].name,
         "frames_extracted": extracted,
-        "max_frames": MAX_VIDEO_FRAMES,
+        "max_frames": max_frames,
     }
 
 

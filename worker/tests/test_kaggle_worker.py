@@ -13,7 +13,7 @@ import pytest
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
 from worker.executor import JobExecutor
-from worker.kaggle_runner import build_bundle, dataset_slug, run_slug
+from worker.kaggle_runner import KaggleRunError, build_bundle, dataset_slug, kaggle_config, run_slug
 from worker.main import Worker
 from worker.queue import JobQueue
 
@@ -444,6 +444,43 @@ def test_build_bundle_is_one_deterministic_archive(tmp_path):
     second = tmp_path / "bundle-again"
     build_bundle(capture, {"method": "nerfacto", "iterations": 100}, second)
     assert (second / "bundle.zip").read_bytes() == (bundle_dir / "bundle.zip").read_bytes()
+
+
+def test_kaggle_config_passes_video_frame_options_only_when_set():
+    run = {"method": "nerfacto"}
+
+    plain = kaggle_config(run, {})
+    assert "video_fps" not in plain and "video_max_frames" not in plain
+
+    configured = kaggle_config(run, {"video_fps": 4, "video_max_frames": 600})
+    assert configured["video_fps"] == 4
+    assert configured["video_max_frames"] == 600
+
+    with pytest.raises(KaggleRunError, match="video_fps must be a positive integer"):
+        kaggle_config(run, {"video_fps": 0})
+
+
+def test_video_bundle_config_carries_frame_options(tmp_path):
+    capture = tmp_path / "video-capture"
+    capture.mkdir()
+    (capture / "clip.mp4").write_bytes(b"video")
+    bundle_dir = tmp_path / "bundle"
+
+    build_bundle(
+        capture,
+        {"method": "nerfacto", "iterations": 100, "video_fps": 4, "video_max_frames": 600},
+        bundle_dir,
+    )
+
+    with zipfile.ZipFile(bundle_dir / "bundle.zip") as archive:
+        assert archive.namelist() == ["config.json", "video/clip.mp4"]
+        assert json.loads(archive.read("config.json")) == {
+            "method": "nerfacto",
+            "iterations": 100,
+            "video_fps": 4,
+            "video_max_frames": 600,
+            "source_type": "video",
+        }
 
 
 def test_run_slug_is_kaggle_safe_and_unique():

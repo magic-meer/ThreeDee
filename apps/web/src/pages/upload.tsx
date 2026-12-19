@@ -56,6 +56,12 @@ const RECOMMENDED_STRIDE = 4;
 const RECOMMENDED_MAX_SIDE = 1200;
 const DEFAULT_SMOKE_STRIDE = 8;
 
+// Video capture treatment; the driver enforces the same ranges (1..30, 1..1000).
+const VIDEO_FPS_CHOICES = [2, 4, 8, 15] as const;
+const RECOMMENDED_VIDEO_FPS = 8;
+const VIDEO_MAX_FRAME_CHOICES = [100, 300, 600, 1000] as const;
+const RECOMMENDED_VIDEO_MAX_FRAMES = 300;
+
 function fileKey(file: File): string {
   return `${file.webkitRelativePath || file.name}:${file.size}:${file.lastModified}`;
 }
@@ -148,6 +154,8 @@ export default function UploadPage() {
   const [stride, setStride] = useState(RECOMMENDED_STRIDE);
   const [runMaxSide, setRunMaxSide] = useState(RECOMMENDED_MAX_SIDE);
   const [smokeStride, setSmokeStride] = useState(String(DEFAULT_SMOKE_STRIDE));
+  const [videoFps, setVideoFps] = useState<number>(RECOMMENDED_VIDEO_FPS);
+  const [videoMaxFrames, setVideoMaxFrames] = useState<number>(RECOMMENDED_VIDEO_MAX_FRAMES);
   const [cudaDevice, setCudaDevice] = useState("");
   const [executionTarget, setExecutionTarget] = useState<"local" | "kaggle">("local");
   const [kaggleStatus, setKaggleStatus] = useState<KaggleStatus | null>(null);
@@ -216,6 +224,8 @@ export default function UploadPage() {
   }
   const runDataset =
     selectableDatasets.find((item) => item.id === runDatasetId) ?? selectableDatasets[0] ?? null;
+  // Frame sampling applies to a chosen video file or a selected video capture.
+  const videoCapture = video !== null || runDataset?.source_type === "video";
 
   function applyUpdate(id: string, patch: Partial<PreparedImage>) {    imagesRef.current = imagesRef.current.map((item) =>
       item.id === id ? { ...item, ...patch } : item,
@@ -496,6 +506,10 @@ export default function UploadPage() {
       max_side: runMaxSide,
       smoke_stride: smokeStrideValue,
     };
+    if (videoCapture) {
+      config.video_fps = videoFps;
+      config.video_max_frames = videoMaxFrames;
+    }
     if (executionTarget === "local") {
       // The local engine reads max_num_iterations; Kaggle's driver reads iterations.
       config.max_num_iterations = iterationValue;
@@ -944,6 +958,56 @@ export default function UploadPage() {
                 Longest side COLMAP works at; smaller is faster and less accurate.
               </span>
             </label>
+
+            {videoCapture && (
+              <>
+                <label className="text-sm">
+                  <span className="mb-1 block font-medium">
+                    Frames per second
+                    <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                      recommended {RECOMMENDED_VIDEO_FPS}
+                    </span>
+                  </span>
+                  <select
+                    value={videoFps}
+                    onChange={(event) => setVideoFps(Number(event.target.value))}
+                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                  >
+                    {VIDEO_FPS_CHOICES.map((value) => (
+                      <option key={value} value={value}>
+                        {value} fps
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mt-1 block text-xs text-gray-500">
+                    How many frames are sampled per second of video.
+                  </span>
+                </label>
+
+                <label className="text-sm">
+                  <span className="mb-1 block font-medium">
+                    Max frames
+                    <span className="ml-2 rounded border border-green-600 bg-green-50 px-1 text-xs font-normal text-green-700">
+                      recommended {RECOMMENDED_VIDEO_MAX_FRAMES}
+                    </span>
+                  </span>
+                  <select
+                    value={videoMaxFrames}
+                    onChange={(event) => setVideoMaxFrames(Number(event.target.value))}
+                    className="w-full rounded border border-gray-300 px-2 py-1.5"
+                  >
+                    {VIDEO_MAX_FRAME_CHOICES.map((value) => (
+                      <option key={value} value={value}>
+                        {value} frames
+                      </option>
+                    ))}
+                  </select>
+                  <span className="mt-1 block text-xs text-gray-500">
+                    More frames = better overlap but slower COLMAP.
+                  </span>
+                </label>
+              </>
+            )}
 
             <label className="text-sm sm:col-span-2">
               <span className="mb-1 block font-medium">Execution</span>
