@@ -46,6 +46,10 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 SOURCE_TYPES = {"images", "video"}
 MAX_VIDEO_FRAMES = 300
+# COLMAP needs several overlapping views; below the recommended count it can
+# still run but registration may end up partial (2/5 images registered).
+MIN_COLMAP_IMAGES = 4
+RECOMMENDED_COLMAP_IMAGES = 8
 # Dense sampling keeps consecutive frames overlapping for COLMAP; 2 fps left a
 # 6s phone clip with 5 frames and zero matches. The 300-frame cap still bounds it.
 VIDEO_FPS = 8
@@ -363,13 +367,17 @@ def in_gpu_venv(venv_python: Path) -> bool:
         return False
 
 
-def prepare_images(source_images: list[Path], dest_images: Path, stride: int, max_side: int) -> None:
-    """Downscale every stride-th image like the phase1_5 notebook, cached via .ready."""
+def prepare_images(source_images: list[Path], dest_images: Path, stride: int, max_side: int) -> int:
+    """Downscale every stride-th image like the phase1_5 notebook, cached via .ready.
+
+    Returns the number of images left after the stride.
+    """
     marker = dest_images.parent / ".ready"
     expected = f"stride={stride} max_side={max_side}"
     if marker.is_file() and dest_images.is_dir() and marker.read_text(encoding="utf-8").strip() == expected:
-        log(f"images cached: {len(list(dest_images.glob('*.jpg')))} in {dest_images}")
-        return
+        cached = len(list(dest_images.glob("*.jpg")))
+        log(f"images cached: {cached} in {dest_images}")
+        return cached
     if dest_images.exists():
         shutil.rmtree(dest_images)
     dest_images.mkdir(parents=True, exist_ok=True)
@@ -398,6 +406,23 @@ def prepare_images(source_images: list[Path], dest_images: Path, stride: int, ma
         f"images prepared: {len(selected)}/{len(source_images)} "
         f"(stride={stride}, max_side={max_side}) -> {dest_images}"
     )
+    return len(selected)
+
+
+def colmap_image_guard(count: int, stride: int, config: dict[str, Any]) -> list[str]:
+    """Refuse too few stride-selected images; warn when COLMAP may register only part."""
+    hint = "lower the stride"
+    if config.get("source_type", "images") == "video":
+        hint += " or raise video_fps/video_max_frames"
+    else:
+        hint += " or add more images"
+    if count < MIN_COLMAP_IMAGES:
+        raise RemoteError(f"only {count} images after stride {stride} - {hint}")
+    if count < RECOMMENDED_COLMAP_IMAGES:
+        return [
+            f"only {count} images after stride {stride}: COLMAP registration may be partial - {hint}"
+        ]
+    return []
 
 
 def load_runner(repo_dir: Path):
@@ -833,7 +858,12 @@ def main(argv: list[str] | None = None) -> int:
                     )
 
         data_dir = work_dir / "data" / "scene"
-        prepare_images(source_images, data_dir / "images", config["stride"], config["max_side"])
+        prepared_images = prepare_images(
+            source_images, data_dir / "images", config["stride"], config["max_side"]
+        )
+        driver_warnings = colmap_image_guard(prepared_images, config["stride"], config)
+        for warning in driver_warnings:
+            log(f"WARNING {warning}")
 
         if not in_gpu_venv(venv_python):
             log(f"re-executing under {venv_python}")
@@ -902,6 +932,8 @@ def main(argv: list[str] | None = None) -> int:
             timeout=args.timeout,
         )
         run_dir = runs_dir / entry["run_id"]
+        if driver_warnings:
+            entry["warnings"] = [*(entry.get("warnings") or []), *driver_warnings]
         publish_outputs(
             output_dir=output_dir,
             run_dir=run_dir,

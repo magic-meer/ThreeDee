@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
 import zipfile
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -258,3 +259,98 @@ def test_extract_video_frames_without_ffmpeg_fails_clearly(tmp_path: Path, monke
 
     with pytest.raises(driver.RemoteError, match="ffmpeg"):
         driver.extract_video_frames(video, tmp_path / "frames")
+
+
+def _jpeg_bytes() -> bytes:
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (8, 8), (120, 30, 200)).save(buffer, format="JPEG")
+    return buffer.getvalue()
+
+
+def _run_bundle_through_driver(
+    tmp_path: Path, monkeypatch, *, image_count: int, stride: int
+) -> tuple[int, Path]:
+    """Run main() end to end with the GPU stages stubbed out."""
+    dataset = tmp_path / "input" / "capture"
+    jpeg = _jpeg_bytes()
+    members = {
+        "config.json": json.dumps({**CONFIG, "stride": stride}).encode("utf-8"),
+        **{f"images/frame_{index:04d}.jpg": jpeg for index in range(image_count)},
+    }
+    _write_zip(dataset / "bundle.zip", members)
+    output = tmp_path / "output"
+    work = tmp_path / "work"
+
+    monkeypatch.setenv(driver.REEXEC_ENV, "1")
+    monkeypatch.setattr(driver, "in_gpu_venv", lambda venv_python: True)
+    runner = SimpleNamespace(
+        SMOKE_STRIDE=8,
+        build_hardware_info=lambda versions, gpus: {"gpus": gpus},
+        _prepare_dataset=lambda args: (
+            work / "data" / "scene",
+            work / "data" / "scene",
+            None,
+            {"succeeded": True},
+            image_count,
+            image_count,
+        ),
+        run_experiment=lambda **kwargs: {
+            "run_id": "run-test",
+            "status": "completed",
+            "metrics": {"psnr": None, "ssim": None, "lpips": None},
+            "duration_seconds": 0.0,
+            "peak_gpu_memory_bytes": None,
+            "warnings": [],
+            "failure": None,
+        },
+    )
+    monkeypatch.setattr(driver, "load_runner", lambda repo_dir: runner)
+    monkeypatch.setattr(
+        driver,
+        "collect_environment",
+        lambda runner: ({"python": "test"}, [{"name": "fake-gpu"}], []),
+    )
+    monkeypatch.setattr(driver, "ensure_point_cloud", lambda data_dir: None)
+
+    code = driver.main(
+        [
+            "--input-dir",
+            str(tmp_path / "input"),
+            "--output-dir",
+            str(output),
+            "--work-dir",
+            str(work),
+        ]
+    )
+    return code, output
+
+
+def test_driver_fails_when_stride_leaves_too_few_images(tmp_path: Path, monkeypatch) -> None:
+    # 6 frames at stride 2 leave 3: below MIN_COLMAP_IMAGES, COLMAP cannot register.
+    code, output = _run_bundle_through_driver(tmp_path, monkeypatch, image_count=6, stride=2)
+
+    assert code == 1
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "failed"
+    assert "only 3 images after stride 2" in summary["failure"]["message"]
+    assert "lower the stride" in summary["failure"]["message"]
+
+
+def test_driver_warns_but_proceeds_when_images_are_marginal(tmp_path: Path, monkeypatch) -> None:
+    # 12 frames at stride 2 leave 6: usable, but COLMAP registration may be partial.
+    code, output = _run_bundle_through_driver(tmp_path, monkeypatch, image_count=12, stride=2)
+
+    assert code == 0
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "completed"
+    assert any(
+        "only 6 images after stride 2" in warning and "may be partial" in warning
+        for warning in summary["warnings"]
+    )
+
+
+def test_colmap_guard_suggests_video_knobs_for_video_captures() -> None:
+    with pytest.raises(driver.RemoteError, match="raise video_fps/video_max_frames"):
+        driver.colmap_image_guard(2, 4, {**CONFIG, "source_type": "video"})

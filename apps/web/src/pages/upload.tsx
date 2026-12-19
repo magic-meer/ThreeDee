@@ -54,6 +54,8 @@ const ITERATION_PRESETS = [
 ] as const;
 
 const RECOMMENDED_STRIDE = 4;
+// Extracted video frames are already dense; striding them again starves COLMAP.
+const RECOMMENDED_VIDEO_STRIDE = 1;
 const RECOMMENDED_MAX_SIDE = 1200;
 const DEFAULT_SMOKE_STRIDE = 8;
 
@@ -227,6 +229,7 @@ export default function UploadPage() {
     selectableDatasets.find((item) => item.id === runDatasetId) ?? selectableDatasets[0] ?? null;
   // Frame sampling applies to a chosen video file or a selected video capture.
   const videoCapture = video !== null || runDataset?.source_type === "video";
+  const recommendedStride = videoCapture ? RECOMMENDED_VIDEO_STRIDE : RECOMMENDED_STRIDE;
 
   function applyUpdate(id: string, patch: Partial<PreparedImage>) {    imagesRef.current = imagesRef.current.map((item) =>
       item.id === id ? { ...item, ...patch } : item,
@@ -925,7 +928,7 @@ export default function UploadPage() {
               <span className="mb-1 block font-medium">
                 Stride
                 <span className="ml-2 rounded border border-green-600 dark:border-green-500 bg-green-50 dark:bg-green-950/40 px-1 text-xs font-normal text-green-700 dark:text-green-300">
-                  recommended {RECOMMENDED_STRIDE}
+                  recommended {recommendedStride}
                 </span>
               </span>
               <span className="flex items-center gap-3">
@@ -941,8 +944,9 @@ export default function UploadPage() {
                 <span className="w-6 text-right font-mono">{stride}</span>
               </span>
               <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                Take every Nth image for COLMAP: a higher stride means fewer images and faster
-                preprocessing.
+                {videoCapture
+                  ? "Video frames are already dense; raise stride only for very long clips."
+                  : "Take every Nth image for COLMAP: a higher stride means fewer images and faster preprocessing."}
               </span>
             </label>
 
