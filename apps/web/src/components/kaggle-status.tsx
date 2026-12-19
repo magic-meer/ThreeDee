@@ -65,7 +65,6 @@ export default function KaggleStatusPanel({
   const connected = status !== null && status.configured && status.verified !== false;
   const reason = kaggleDispatchBlockedReason(status, error);
   const remaining = status?.gpu_quota?.remaining_seconds;
-  const minimum = status?.min_gpu_seconds;
 
   return (
     <span className="mt-1 block text-xs">
@@ -76,15 +75,14 @@ export default function KaggleStatusPanel({
             : "border-red-600 dark:border-red-500 bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300"
         }`}
       >
-        Kaggle: {connected ? "connected" : "not connected"}
+        Kaggle
       </span>
       {reason && <span className="mt-1 block text-gray-600 dark:text-gray-400">{reason}</span>}
       {status?.gpu_quota !== undefined && (
         <span className="mt-0.5 block text-gray-600 dark:text-gray-400">
           {remaining !== null && remaining !== undefined
-            ? `${formatGpuDuration(remaining)} left`
+            ? `${formatGpuDuration(remaining)} GPU left`
             : "quota unknown"}
-          {minimum !== undefined ? ` · ${formatGpuDuration(minimum)} required` : ""}
         </span>
       )}
     </span>
