@@ -13,6 +13,7 @@ import threading
 import time
 import traceback
 from datetime import datetime, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any, Callable
 
@@ -51,6 +52,10 @@ DATASET_READY_POLL_SECONDS = 10.0
 DATASET_FAILED_STATUSES = {"error", "failed"}
 # Transient Kaggle/network failures re-queue the run instead of failing it.
 KAGGLE_MAX_ATTEMPTS = 3
+# A completed kernel's output download is retried in place (same kernel ref):
+# a broken transfer must never re-push the kernel and retrain.
+KAGGLE_DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_RETRY_BACKOFF_SECONDS = 5.0
 KAGGLE_RETRY_CODE = "KAGGLE_NETWORK_RETRY"
 LOW_REGISTRATION_CODE = "LOW_REGISTRATION"
 KAGGLE_KERNEL_ERROR_CODE = "KAGGLE_KERNEL_ERROR"
@@ -207,6 +212,15 @@ def _kaggle_max_attempts() -> int:
     return max(1, value)
 
 
+def _kaggle_download_attempts() -> int:
+    raw = os.environ.get("KAGGLE_DOWNLOAD_ATTEMPTS", "").strip()
+    try:
+        value = int(raw) if raw else KAGGLE_DOWNLOAD_ATTEMPTS
+    except ValueError:
+        value = KAGGLE_DOWNLOAD_ATTEMPTS
+    return max(1, value)
+
+
 def _progress(run: dict[str, Any]) -> dict[str, Any]:
     try:
         progress = json.loads(run.get("progress_json") or "{}")
@@ -236,6 +250,30 @@ def _transient_kaggle_error(exc: BaseException) -> str | None:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status in TRANSIENT_HTTP_STATUSES:
             return f"HTTP {status}"
+    return None
+
+
+def _transient_transfer_error(exc: BaseException) -> str | None:
+    """Describe ``exc`` when it is a retryable broken transfer.
+
+    A flaky connection mid-download raises these instead of a clean network
+    error: the kernel is already done, so only the transfer is worth retrying.
+    ``requests``/``urllib3`` are imported lazily like in the classifier above.
+    """
+    if isinstance(exc, IncompleteRead):
+        return "incomplete read"
+    try:
+        import requests
+        from urllib3.exceptions import ProtocolError
+    except ImportError:
+        return None
+    if isinstance(
+        exc,
+        (requests.exceptions.ChunkedEncodingError, requests.exceptions.ContentDecodingError),
+    ):
+        return "chunked transfer error"
+    if isinstance(exc, ProtocolError):
+        return "protocol error"
     return None
 
 
@@ -652,24 +690,58 @@ class Worker:
             kernel_error = status.get("status") == "ERROR"
             if not kernel_error:
                 self._report(run, "downloading", started, kernel=kernel_ref)
-            try:
-                # On a kernel error the download only salvages the kernel's own
-                # failure manifest: keep the lease warm without claiming a stage.
-                files = self._heartbeat_while(
-                    run,
-                    None if kernel_error else "downloading",
-                    client.download_kernel_output,
-                    kernel_ref,
-                    download_dir,
-                )
+            attempts = _kaggle_download_attempts()
+            files: list[str] = []
+            download_error: BaseException | None = None
+            for attempt in range(1, attempts + 1):
+                if attempt > 1:
+                    # Same kernel, same output: only the transfer is retried,
+                    # never the push or the training behind it.
+                    if kernel_error:
+                        self.queue.heartbeat(run["id"])
+                    else:
+                        self._report(
+                            run,
+                            "downloading",
+                            started,
+                            kernel=kernel_ref,
+                            download_attempt=attempt,
+                        )
+                    time.sleep(DOWNLOAD_RETRY_BACKOFF_SECONDS * (attempt - 1))
+                try:
+                    # On a kernel error the download only salvages the kernel's own
+                    # failure manifest: keep the lease warm without claiming a stage.
+                    files = self._heartbeat_while(
+                        run,
+                        None if kernel_error else "downloading",
+                        client.download_kernel_output,
+                        kernel_ref,
+                        download_dir,
+                        # Retries reuse what already arrived: the SDK skips files
+                        # that are on disk with their full size.
+                        force=attempt == 1,
+                    )
+                    download_error = None
+                    break
+                except Exception as exc:
+                    download_error = exc
+                    if _transient_transfer_error(exc) is None:
+                        break
+                    if attempt < attempts:
+                        log(
+                            f"download attempt {attempt}/{attempts} failed "
+                            f"({type(exc).__name__}); retrying"
+                        )
+            if download_error is None:
                 log(f"downloaded {len(files)} output file(s)")
-            except Exception as exc:
+            else:
+                exc = download_error
                 if (
                     status.get("status") != "ERROR"
                     and _transient_kaggle_error(exc)
                     and self._kaggle_retry_pending(run)
                 ):
-                    raise  # transient network failure: run_once re-queues the run
+                    raise exc  # transient network failure: run_once re-queues the run
                 if status.get("status") == "ERROR":
                     return fail(
                         KAGGLE_KERNEL_ERROR_CODE,
@@ -678,8 +750,15 @@ class Worker:
                     )
                 return fail(
                     "KAGGLE_DOWNLOAD_FAILED",
-                    f"could not download kernel output: {exc}",
-                    {"kernel": kernel_ref},
+                    f"could not download kernel output after {attempts} attempt(s): {exc}",
+                    {
+                        "kernel": kernel_ref,
+                        "download_attempts": attempts,
+                        "hint": (
+                            "The kernel finished on Kaggle; its output can still be "
+                            "re-imported later with Check Kaggle (reconcile)."
+                        ),
+                    },
                 )
 
             # The driver records its exact failure in summary.json; prefer it

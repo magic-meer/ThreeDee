@@ -109,6 +109,7 @@ class FakeKaggleApi:
         self.output_ref = kernel
         self.output_path = path
         self.output_pattern = file_pattern
+        self.output_force = force
         self.output_page_size = page_size
         if self.delay:
             time.sleep(self.delay)
@@ -300,6 +301,7 @@ def test_download_kernel_output_copies_only_result_files(tmp_path):
     assert fake.output_ref == "alice/kernel"
     assert fake.output_path == str(dest)
     assert fake.output_pattern  # a filter is always applied
+    assert fake.output_force is True  # a fresh download never trusts stale files
     assert files == sorted(
         str(dest / relative)
         for relative in ("output/logs/train.log", "output/splat.ply", "output/summary.json")
@@ -308,6 +310,16 @@ def test_download_kernel_output_copies_only_result_files(tmp_path):
     assert (dest / "output" / "splat.ply").read_text() == "fake-ply"
     # The kernel's working dir (venv etc.) is never pulled.
     assert not (dest / ".venv-gpu").exists()
+
+
+def test_download_kernel_output_force_false_resumes(tmp_path):
+    fake = FakeKaggleApi()
+    dest = tmp_path / "output"
+
+    KaggleClient(api=fake).download_kernel_output("alice/kernel", dest, force=False)
+
+    # A retry keeps the files that already arrived completely.
+    assert fake.output_force is False
 
 
 def test_timeout_defaults():

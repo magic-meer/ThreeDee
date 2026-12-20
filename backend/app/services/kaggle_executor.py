@@ -338,9 +338,18 @@ class KaggleClient:
         }
 
     def download_kernel_output(
-        self, kernel_ref: str, dest_dir: str | Path, file_pattern: str | None = None
+        self,
+        kernel_ref: str,
+        dest_dir: str | Path,
+        file_pattern: str | None = None,
+        force: bool = True,
     ) -> list[str]:
-        """Download a kernel's output files; returns the files now on disk."""
+        """Download a kernel's output files; returns the files now on disk.
+
+        ``force=False`` reuses a partial download: the SDK skips files that are
+        already on disk with their full size, so a retry only fetches what is
+        missing instead of starting the whole transfer over.
+        """
         if not isinstance(kernel_ref, str) or not kernel_ref.strip():
             raise KaggleConfigError("A kernel reference is required")
         target = Path(dest_dir)
@@ -352,7 +361,7 @@ class KaggleClient:
             kernel_ref,
             str(target),
             file_pattern=file_pattern or KERNEL_OUTPUT_PATTERN,
-            force=True,
+            force=force,
             quiet=True,
             # The output lists tens of thousands of files; the SDK default of
             # 20 per page makes even the filtered listing take hours.

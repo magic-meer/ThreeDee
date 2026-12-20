@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 import zipfile
+from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
@@ -87,6 +88,7 @@ class FakeKaggleClient:
         self.bundle_images: list[str] = []
         self.kernel_metadata: dict | None = None
         self.download_dir: Path | None = None
+        self.download_forces: list[bool] = []
 
     def ensure_dataset(self, slug: str, files_dir) -> str:
         folder = Path(files_dir)
@@ -124,7 +126,8 @@ class FakeKaggleClient:
             self.on_status(index)
         return {"status": status, "failure": self.failure if status == "ERROR" else None}
 
-    def download_kernel_output(self, kernel_ref: str, dest_dir):
+    def download_kernel_output(self, kernel_ref: str, dest_dir, force: bool = True):
+        self.download_forces.append(force)
         target = Path(dest_dir)
         target.mkdir(parents=True, exist_ok=True)
         self.download_dir = target
@@ -818,6 +821,110 @@ def test_kaggle_max_attempts_env_caps_retries(db_url, kaggle_env, tmp_path, monk
 
     assert queue.get_run(run["id"])["status"] == "FAILED"
     assert fake.ensure_calls == 1
+
+
+class FlakyDownloadKaggleClient(FakeKaggleClient):
+    """Fake client whose output download raises ``error`` for the first ``failures`` calls."""
+
+    def __init__(self, failures: int, error: Exception, **kwargs):
+        super().__init__(**kwargs)
+        self.failures = failures
+        self.error = error
+        self.download_calls = 0
+
+    def download_kernel_output(self, kernel_ref: str, dest_dir, force: bool = True):
+        self.download_calls += 1
+        if self.download_calls <= self.failures:
+            self.download_forces.append(force)
+            raise self.error
+        return super().download_kernel_output(kernel_ref, dest_dir, force=force)
+
+
+def test_broken_download_retries_in_place_and_completes(db_url, kaggle_env, tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    monkeypatch.setattr("worker.main.DOWNLOAD_RETRY_BACKOFF_SECONDS", 0)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyDownloadKaggleClient(
+        2,
+        requests.exceptions.ChunkedEncodingError(
+            "Connection broken: IncompleteRead(3372915 bytes read, 6110318 more expected)"
+        ),
+        statuses=["COMPLETE"],
+        output_files={
+            "result_manifest.json": json.dumps(_manifest()),
+            "splat.ply": PLY_BYTES,
+        },
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    # The kernel was pushed once: the retry only re-fetched the output.
+    assert len(fake.kernels) == 1
+    assert fake.download_calls == 3
+    # First transfer restarts; retries reuse the partial download.
+    assert fake.download_forces == [True, False, False]
+
+
+def test_broken_download_fails_with_a_reconcile_hint(db_url, kaggle_env, tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    monkeypatch.setattr("worker.main.DOWNLOAD_RETRY_BACKOFF_SECONDS", 0)
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyDownloadKaggleClient(
+        99,
+        requests.exceptions.ChunkedEncodingError("Connection broken: IncompleteRead(...)"),
+        statuses=["COMPLETE"],
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "KAGGLE_DOWNLOAD_FAILED"
+    assert "Connection broken" in error["message"]
+    assert "reconcile" in error["details"]["hint"]
+    assert fake.download_forces == [True, False, False]
+    assert len(fake.kernels) == 1
+
+
+def test_download_attempts_env_caps_retries(db_url, kaggle_env, tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    monkeypatch.setattr("worker.main.DOWNLOAD_RETRY_BACKOFF_SECONDS", 0)
+    monkeypatch.setenv("KAGGLE_DOWNLOAD_ATTEMPTS", "2")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyDownloadKaggleClient(
+        99, requests.exceptions.ChunkedEncodingError("broken"), statuses=["COMPLETE"]
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    assert fake.download_forces == [True, False]
+    assert json.loads(queue.get_run(run["id"])["error_json"])["code"] == "KAGGLE_DOWNLOAD_FAILED"
+
+
+def test_transfer_error_classification():
+    requests = pytest.importorskip("requests")
+    from urllib3.exceptions import ProtocolError
+
+    from worker.main import _transient_transfer_error
+
+    assert _transient_transfer_error(requests.exceptions.ChunkedEncodingError("broken")) == (
+        "chunked transfer error"
+    )
+    assert _transient_transfer_error(requests.exceptions.ContentDecodingError("garbled")) == (
+        "chunked transfer error"
+    )
+    assert _transient_transfer_error(ProtocolError("connection aborted")) == "protocol error"
+    assert _transient_transfer_error(IncompleteRead(10, 5)) == "incomplete read"
+    assert _transient_transfer_error(ValueError("bad config")) is None
 
 
 def test_kaggle_non_transient_error_still_fails_immediately(db_url, kaggle_env, tmp_path):
