@@ -10,7 +10,8 @@ Input (mounted read-only): /kaggle/input/<dataset-slug>/ in either layout:
                   "stride": int, "max_side": int, "smoke_stride": int,
                   "source_type": "images"|"video" (optional, default images),
                   "video_fps": int, "video_max_frames": int
-                  (optional, video only, defaults 8 and 300)}
+                  (optional, video only, video_fps 1..60, video_max_frames 1..1000,
+                  defaults 8 and 300)}
 Output: /kaggle/working/output/ (result_manifest.json, summary.json,
 eval_metrics.json, splat.ply for splatfacto, logs/).
 
@@ -60,7 +61,8 @@ BLUR_DROP_RATIO = 0.25
 MIN_FRAMES_AFTER_BLUR = 8
 BLUR_MARKER = ".blur_filter.json"
 # Optional video knobs in config.json, validated as (minimum, maximum) when present.
-CONFIG_VIDEO_INT_RANGES = {"video_fps": (1, 30), "video_max_frames": (1, 1000)}
+# A 60 fps phone source can be sampled at its full rate or any fraction of it.
+CONFIG_VIDEO_INT_RANGES = {"video_fps": (1, 60), "video_max_frames": (1, 1000)}
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
 CONFIG_INT_FIELDS = ("iterations", "stride", "max_side", "smoke_stride")
 BUNDLE_ARCHIVE = "bundle.zip"
@@ -71,6 +73,24 @@ COPY_CHUNK = 1024 * 1024
 
 class RemoteError(RuntimeError):
     """Driver failure with a message safe to record in summary.json."""
+
+
+# Machine-readable failure codes recorded in summary.json (failure.code) and
+# propagated by the worker to the run's error_json.
+REMOTE_DRIVER_FAILED = "REMOTE_DRIVER_FAILED"
+LOW_REGISTRATION = "LOW_REGISTRATION"
+LOW_REGISTRATION_HINT = (
+    "Increase video_fps (e.g. 15-30), use stride 1, capture slower/more overlap, "
+    "or upload more sharp images."
+)
+
+
+def classify_failure(exc: BaseException) -> tuple[str, str | None]:
+    """The failure code and hint for an exception raised by the reconstruction."""
+    message = str(exc)
+    if "COLMAP registration insufficient" in message or "COLMAP registration failed" in message:
+        return LOW_REGISTRATION, LOW_REGISTRATION_HINT
+    return REMOTE_DRIVER_FAILED, None
 
 
 def log(message: str) -> None:
@@ -811,6 +831,8 @@ def write_failure_outputs(
     output_dir: Path,
     *,
     message: str,
+    code: str = REMOTE_DRIVER_FAILED,
+    hint: str | None = None,
     config: dict[str, Any] | None = None,
     context: dict[str, Any] | None = None,
     started_at: str | None = None,
@@ -821,7 +843,9 @@ def write_failure_outputs(
     output_dir.mkdir(parents=True, exist_ok=True)
     method = config.get("method") if isinstance(config, dict) else None
     metrics = {"psnr": None, "ssim": None, "lpips": None}
-    failure = {"code": "REMOTE_DRIVER_FAILED", "message": message, "details": context or {}}
+    failure: dict[str, Any] = {"code": code, "message": message, "details": context or {}}
+    if hint:
+        failure["hint"] = hint
     summary = {
         "status": "failed",
         "method": method,
@@ -1034,10 +1058,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if entry["status"] == "completed" else 1
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
-        log(f"FAILED {message}")
+        code, hint = classify_failure(exc)
+        log(f"FAILED {code}: {message}")
         write_failure_outputs(
             output_dir,
             message=message,
+            code=code,
+            hint=hint,
             config=config,
             context=context,
             started_at=started_at,

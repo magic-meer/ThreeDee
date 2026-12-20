@@ -325,6 +325,93 @@ def test_kaggle_error_is_recorded_honestly(db_url, kaggle_env, tmp_path):
     assert json.loads(stored["progress_json"])["stage"] == "kernel_running"
 
 
+def test_kaggle_low_registration_failure_is_mapped_from_summary(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    message = (
+        "ValueError: COLMAP registration insufficient: registered 3/15 images "
+        "(ratio=0.200); required ratio=0.500."
+    )
+    hint = (
+        "Increase video_fps (e.g. 15-30), use stride 1, capture slower/more overlap, "
+        "or upload more sharp images."
+    )
+    summary = {
+        "status": "failed",
+        "failure": {
+            "code": "LOW_REGISTRATION",
+            "message": message,
+            "hint": hint,
+            "details": {},
+        },
+    }
+    # No result_manifest.json: only the driver's summary survives the kernel death.
+    fake = FakeKaggleClient(
+        statuses=["ERROR"],
+        output_files={"summary.json": json.dumps(summary)},
+        failure="Kernel died",
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "FAILED"
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "LOW_REGISTRATION"
+    assert error["message"] == message
+    assert error["details"]["hint"] == hint
+
+
+def test_kaggle_other_driver_failure_keeps_the_kernel_error_code(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    summary = {
+        "status": "failed",
+        "failure": {"code": "REMOTE_DRIVER_FAILED", "message": "RuntimeError: GPU preflight failed"},
+    }
+    fake = FakeKaggleClient(
+        statuses=["ERROR"],
+        output_files={"summary.json": json.dumps(summary)},
+        failure="Kernel died",
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    error = json.loads(queue.get_run(run["id"])["error_json"])
+    assert error["code"] == "KAGGLE_KERNEL_ERROR"
+    assert error["message"] == "RuntimeError: GPU preflight failed"
+
+
+def test_kaggle_summary_failure_wins_over_a_failed_manifest(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    summary = {
+        "status": "failed",
+        "failure": {"code": "LOW_REGISTRATION", "message": "registered 3/15 images"},
+    }
+    manifest = _manifest(
+        status="failed",
+        failure={"code": "REMOTE_DRIVER_FAILED", "message": "generic driver failure"},
+    )
+    fake = FakeKaggleClient(
+        statuses=["ERROR"],
+        output_files={
+            "summary.json": json.dumps(summary),
+            "result_manifest.json": json.dumps(manifest),
+        },
+        failure="Kernel died",
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    error = json.loads(queue.get_run(run["id"])["error_json"])
+    assert error["code"] == "LOW_REGISTRATION"
+    assert error["message"] == "registered 3/15 images"
+
+
 def test_kaggle_cancelling_run_stops_polling(db_url, kaggle_env, tmp_path):
     queue = JobQueue("worker-kaggle")
     run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})

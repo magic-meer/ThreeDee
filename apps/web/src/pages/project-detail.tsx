@@ -33,6 +33,11 @@ const ITERATION_PRESETS = [1000, 3000, 20000] as const;
 const RECOMMENDED_STRIDE = 4;
 const RECOMMENDED_MAX_SIDE = 1200;
 const DEFAULT_SMOKE_STRIDE = 8;
+// Video frame sampling: mirrors the driver's validated ranges (1..60 fps, 1..1000 frames).
+const VIDEO_FPS_CHOICES = [2, 4, 8, 15, 30, 60] as const;
+const RECOMMENDED_VIDEO_FPS = 15;
+const VIDEO_MAX_FRAME_CHOICES = [100, 300, 600, 1000] as const;
+const RECOMMENDED_VIDEO_MAX_FRAMES = 300;
 const SPLIT_STORAGE_KEY = "threedee:project-split";
 
 function runTimestamp(run: Run): number {
@@ -72,6 +77,10 @@ export default function ProjectDetail() {
   const [newRunIterations, setNewRunIterations] = useState(3000);
   const [newRunStride, setNewRunStride] = useState(RECOMMENDED_STRIDE);
   const [newRunMaxSide, setNewRunMaxSide] = useState(RECOMMENDED_MAX_SIDE);
+  const [newRunVideoFps, setNewRunVideoFps] = useState<number>(RECOMMENDED_VIDEO_FPS);
+  const [newRunVideoMaxFrames, setNewRunVideoMaxFrames] = useState<number>(
+    RECOMMENDED_VIDEO_MAX_FRAMES,
+  );
   const [newRunTarget, setNewRunTarget] = useState<"local" | "kaggle">("local");
   const [kaggleStatus, setKaggleStatus] = useState<KaggleStatus | null>(null);
   const [kaggleError, setKaggleError] = useState<string | null>(null);
@@ -123,6 +132,10 @@ export default function ProjectDetail() {
       max_side: newRunMaxSide,
       smoke_stride: DEFAULT_SMOKE_STRIDE,
     };
+    if (datasets.find((item) => item.id === newRunDatasetId)?.source_type === "video") {
+      config.video_fps = newRunVideoFps;
+      config.video_max_frames = newRunVideoMaxFrames;
+    }
     if (newRunTarget === "local") {
       // The local engine reads max_num_iterations; Kaggle's driver reads iterations.
       config.max_num_iterations = newRunIterations;
@@ -243,10 +256,12 @@ export default function ProjectDetail() {
 
   const sortedRuns = sortRunsNewestFirst(runs);
   const kaggleAvailable = kaggleDispatchBlockedReason(kaggleStatus, kaggleError) === null;
+  const newRunDataset = datasets.find((item) => item.id === newRunDatasetId) ?? null;
+  const newRunIsVideo = newRunDataset?.source_type === "video";
   const newRunEstimate = estimateRun(
     { method: newRunMethod, iterations: newRunIterations, stride: newRunStride },
     {
-      imageCount: datasets.find((item) => item.id === newRunDatasetId)?.image_count ?? 0,
+      imageCount: newRunDataset?.image_count ?? 0,
       executionTarget: newRunTarget,
     },
   );
@@ -309,7 +324,10 @@ export default function ProjectDetail() {
                       >
                         {datasets.map((dataset) => (
                           <option key={dataset.id} value={dataset.id}>
-                            {shortId(dataset.id)} · {dataset.name} ({dataset.image_count} images)
+                            {shortId(dataset.id)} · {dataset.name} ·{" "}
+                            {dataset.source_type === "video"
+                              ? "video capture"
+                              : `${dataset.image_count} images`}
                           </option>
                         ))}
                       </select>
@@ -383,6 +401,59 @@ export default function ProjectDetail() {
                         ))}
                       </select>
                     </label>
+
+                    {newRunIsVideo && (
+                      <>
+                        <label className="text-xs">
+                          <span className="mb-1 flex items-center gap-1.5 font-medium text-neutral-600 dark:text-neutral-400">
+                            Frames per second
+                            <span className="rounded-sm border border-green-600 px-1 text-[10px] font-normal text-green-700 dark:border-green-500 dark:text-green-300">
+                              recommended {RECOMMENDED_VIDEO_FPS}
+                            </span>
+                          </span>
+                          <select
+                            value={newRunVideoFps}
+                            onChange={(event) => setNewRunVideoFps(Number(event.target.value))}
+                            className="field w-full"
+                          >
+                            {VIDEO_FPS_CHOICES.map((value) => (
+                              <option key={value} value={value}>
+                                {value} fps
+                              </option>
+                            ))}
+                          </select>
+                          <span className="mt-1 block text-[11px] text-neutral-500 dark:text-neutral-400">
+                            Frames sampled per second of the video. 15 is recommended for handheld
+                            video; raise it for fast camera motion.
+                          </span>
+                        </label>
+
+                        <label className="text-xs">
+                          <span className="mb-1 flex items-center gap-1.5 font-medium text-neutral-600 dark:text-neutral-400">
+                            Max frames
+                            <span className="rounded-sm border border-green-600 px-1 text-[10px] font-normal text-green-700 dark:border-green-500 dark:text-green-300">
+                              recommended {RECOMMENDED_VIDEO_MAX_FRAMES}
+                            </span>
+                          </span>
+                          <select
+                            value={newRunVideoMaxFrames}
+                            onChange={(event) =>
+                              setNewRunVideoMaxFrames(Number(event.target.value))
+                            }
+                            className="field w-full"
+                          >
+                            {VIDEO_MAX_FRAME_CHOICES.map((value) => (
+                              <option key={value} value={value}>
+                                {value} frames
+                              </option>
+                            ))}
+                          </select>
+                          <span className="mt-1 block text-[11px] text-neutral-500 dark:text-neutral-400">
+                            More frames = better overlap but slower COLMAP.
+                          </span>
+                        </label>
+                      </>
+                    )}
 
                     <label className="text-xs">
                       <span className="mb-1 block font-medium text-neutral-600 dark:text-neutral-400">Execution</span>

@@ -286,6 +286,43 @@ function runErrorMessage(error: unknown): string | null {
   return null;
 }
 
+interface RegistrationFailure {
+  message: string;
+  measured: string | null;
+  hint: string | null;
+}
+
+/** The low-registration failure, whether the API sent its code or only the message. */
+export function registrationFailure(error: unknown): RegistrationFailure | null {
+  if (!error || typeof error !== "object") return null;
+  const record = error as Record<string, unknown>;
+  const code = typeof record.code === "string" ? record.code : null;
+  const message = typeof record.message === "string" ? record.message : null;
+  if (
+    code !== "LOW_REGISTRATION" &&
+    !(message ?? "").toLowerCase().includes("registration insufficient")
+  ) {
+    return null;
+  }
+  const details =
+    record.details && typeof record.details === "object"
+      ? (record.details as Record<string, unknown>)
+      : null;
+  const hint = details && typeof details.hint === "string" ? details.hint : null;
+  const measured = message?.match(
+    /registered (\d+)\/(\d+) images \(ratio=([\d.]+)\)(?:; required ratio=([\d.]+))?/,
+  );
+  return {
+    message: message ?? "COLMAP registration insufficient",
+    hint,
+    measured: measured
+      ? `${measured[1]} of ${measured[2]} images registered (ratio ${measured[3]}${
+          measured[4] ? `, ${measured[4]} required` : ""
+        })`
+      : null,
+  };
+}
+
 type ArtifactDownloadState =
   | { status: "idle" }
   | { status: "downloading"; path: string; received: number; total: number | null; startedAt: number }
@@ -773,6 +810,7 @@ export default function RunDetail() {
         ? run.error
         : JSON.stringify(run.error, null, 2);
   const errorHeadline = runErrorMessage(run.error);
+  const registration = registrationFailure(run.error);
 
   return (
     <div className="mx-auto max-w-5xl p-6">
@@ -872,6 +910,45 @@ export default function RunDetail() {
           <p className="font-semibold">Run failed</p>
           {errorHeadline && <p className="mt-1">{errorHeadline}</p>}
           <p className="mt-1">See the error details and log tail below.</p>
+        </div>
+      )}
+
+      {registration !== null && (
+        <div className="mt-4 rounded border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <p className="font-semibold">Too few camera poses could be recovered</p>
+          <p className="mt-1">
+            COLMAP could not match enough frames into a consistent camera path, so training never
+            started. This usually means the camera moved too fast, the frames overlap too little,
+            or many frames are blurry.
+          </p>
+          {registration.measured && (
+            <p className="mt-2 font-mono text-xs">Measured: {registration.measured}</p>
+          )}
+          <p className="mt-3 font-medium">What to try</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-5">
+            <li>Raise the video FPS (15-30 for handheld video) so consecutive frames overlap more.</li>
+            <li>Use stride 1 so every extracted frame reaches COLMAP.</li>
+            <li>Re-capture more slowly, with steady motion and more overlap between views.</li>
+            <li>Or upload sharp still images instead of a video.</li>
+          </ul>
+          {registration.hint && (
+            <p className="mt-2 text-xs text-amber-800 dark:text-amber-300">
+              Driver hint: {registration.hint}
+            </p>
+          )}
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={handleRetry}
+              disabled={actionBusy}
+              className="rounded border border-amber-400 px-3 py-1 text-sm hover:bg-amber-100 disabled:opacity-50 dark:border-amber-700 dark:hover:bg-amber-900/40"
+            >
+              Retry
+            </button>
+            <Link to={`/projects/${run.project_id}/upload`} className="text-xs underline">
+              Upload stills instead
+            </Link>
+          </div>
         </div>
       )}
 

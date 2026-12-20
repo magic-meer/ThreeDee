@@ -59,9 +59,10 @@ const RECOMMENDED_VIDEO_STRIDE = 1;
 const RECOMMENDED_MAX_SIDE = 1200;
 const DEFAULT_SMOKE_STRIDE = 8;
 
-// Video capture treatment; the driver enforces the same ranges (1..30, 1..1000).
-const VIDEO_FPS_CHOICES = [2, 4, 8, 15] as const;
-const RECOMMENDED_VIDEO_FPS = 8;
+// Video capture treatment; the driver enforces the same ranges (1..60, 1..1000).
+// A 60 fps phone source can be sampled at 15/30/60; 15 suits handheld motion.
+const VIDEO_FPS_CHOICES = [2, 4, 8, 15, 30, 60] as const;
+const RECOMMENDED_VIDEO_FPS = 15;
 const VIDEO_MAX_FRAME_CHOICES = [100, 300, 600, 1000] as const;
 const RECOMMENDED_VIDEO_MAX_FRAMES = 300;
 
@@ -989,7 +990,8 @@ export default function UploadPage() {
                     ))}
                   </select>
                   <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                    How many frames are sampled per second of video.
+                    How many frames are sampled per second of video. 15 fps is recommended for
+                    handheld video; raise it when the camera moves fast.
                   </span>
                 </label>
 
@@ -1012,7 +1014,7 @@ export default function UploadPage() {
                     ))}
                   </select>
                   <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                    More frames = better overlap but slower COLMAP.
+                    More frames = better overlap but slower COLMAP. 300 is recommended.
                   </span>
                 </label>
               </>

@@ -134,11 +134,20 @@ def test_unknown_source_type_is_rejected(tmp_path: Path) -> None:
         driver.load_config(dataset)
 
 
+def test_video_fps_accepts_the_full_60fps_range(tmp_path: Path) -> None:
+    dataset = _video_dataset(tmp_path)
+    (dataset / "config.json").write_text(
+        json.dumps({**CONFIG, "source_type": "video", "video_fps": 60}), encoding="utf-8"
+    )
+
+    assert driver.load_config(dataset)["video_fps"] == 60
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
         ("video_fps", 0),
-        ("video_fps", 31),
+        ("video_fps", 61),
         ("video_fps", True),
         ("video_fps", "8"),
         ("video_max_frames", 0),
@@ -336,7 +345,7 @@ def _jpeg_bytes() -> bytes:
 
 
 def _run_bundle_through_driver(
-    tmp_path: Path, monkeypatch, *, image_count: int, stride: int
+    tmp_path: Path, monkeypatch, *, image_count: int, stride: int, prepare_dataset=None
 ) -> tuple[int, Path]:
     """Run main() end to end with the GPU stages stubbed out."""
     dataset = tmp_path / "input" / "capture"
@@ -354,13 +363,16 @@ def _run_bundle_through_driver(
     runner = SimpleNamespace(
         SMOKE_STRIDE=8,
         build_hardware_info=lambda versions, gpus: {"gpus": gpus},
-        _prepare_dataset=lambda args: (
-            work / "data" / "scene",
-            work / "data" / "scene",
-            None,
-            {"succeeded": True},
-            image_count,
-            image_count,
+        _prepare_dataset=prepare_dataset
+        or (
+            lambda args: (
+                work / "data" / "scene",
+                work / "data" / "scene",
+                None,
+                {"succeeded": True},
+                image_count,
+                image_count,
+            )
         ),
         run_experiment=lambda **kwargs: {
             "run_id": "run-test",
@@ -415,6 +427,43 @@ def test_driver_warns_but_proceeds_when_images_are_marginal(tmp_path: Path, monk
         "only 6 images after stride 2" in warning and "may be partial" in warning
         for warning in summary["warnings"]
     )
+
+
+def test_driver_reports_low_registration_with_a_code_and_hint(tmp_path: Path, monkeypatch) -> None:
+    message = (
+        "COLMAP registration insufficient: registered 3/15 images (ratio=0.200); "
+        "required ratio=0.500."
+    )
+
+    def fail_prepare(args):
+        raise ValueError(message)
+
+    code, output = _run_bundle_through_driver(
+        tmp_path, monkeypatch, image_count=15, stride=1, prepare_dataset=fail_prepare
+    )
+
+    assert code == 1
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["status"] == "failed"
+    assert summary["failure"]["code"] == driver.LOW_REGISTRATION
+    assert message in summary["failure"]["message"]
+    assert summary["failure"]["hint"] == driver.LOW_REGISTRATION_HINT
+    manifest = json.loads((output / "result_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["failure"]["code"] == driver.LOW_REGISTRATION
+
+
+def test_driver_keeps_the_generic_code_for_other_failures(tmp_path: Path, monkeypatch) -> None:
+    def fail_prepare(args):
+        raise RuntimeError("COLMAP binary crashed")
+
+    code, output = _run_bundle_through_driver(
+        tmp_path, monkeypatch, image_count=15, stride=1, prepare_dataset=fail_prepare
+    )
+
+    assert code == 1
+    summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
+    assert summary["failure"]["code"] == driver.REMOTE_DRIVER_FAILED
+    assert "hint" not in summary["failure"]
 
 
 def test_colmap_guard_suggests_video_knobs_for_video_captures() -> None:
