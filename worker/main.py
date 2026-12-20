@@ -44,6 +44,7 @@ from worker.queue import JobQueue
 POLL_INTERVAL = 2.0
 HEARTBEAT_INTERVAL = 15.0
 STALE_SECONDS = 300.0
+RECOVERY_INTERVAL_SECONDS = 120.0
 # Kaggle processes an uploaded dataset version asynchronously; the kernel must
 # not be pushed until it is mounted.
 DATASET_READY_POLL_SECONDS = 10.0
@@ -51,6 +52,8 @@ DATASET_FAILED_STATUSES = {"error", "failed"}
 # Transient Kaggle/network failures re-queue the run instead of failing it.
 KAGGLE_MAX_ATTEMPTS = 3
 KAGGLE_RETRY_CODE = "KAGGLE_NETWORK_RETRY"
+LOW_REGISTRATION_CODE = "LOW_REGISTRATION"
+KAGGLE_KERNEL_ERROR_CODE = "KAGGLE_KERNEL_ERROR"
 TRANSIENT_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
 
 # tqdm line written by the Kaggle SDK while uploading, e.g.
@@ -180,6 +183,19 @@ def _read_json(path: str | None) -> Any | None:
         return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def _summary_failure(directory: str | Path) -> dict[str, Any] | None:
+    """The driver's structured failure from a downloaded summary.json, if any."""
+    summary = _read_json(str(Path(directory) / "summary.json"))
+    if not isinstance(summary, dict):
+        return None
+    failure = summary.get("failure")
+    if not isinstance(failure, dict):
+        return None
+    if not isinstance(failure.get("code"), str) or not isinstance(failure.get("message"), str):
+        return None
+    return failure
 
 
 def _kaggle_max_attempts() -> int:
@@ -656,7 +672,7 @@ class Worker:
                     raise  # transient network failure: run_once re-queues the run
                 if status.get("status") == "ERROR":
                     return fail(
-                        "KAGGLE_KERNEL_ERROR",
+                        KAGGLE_KERNEL_ERROR_CODE,
                         status.get("failure") or "Kaggle kernel failed",
                         {"kernel": kernel_ref},
                     )
@@ -666,14 +682,38 @@ class Worker:
                     {"kernel": kernel_ref},
                 )
 
-            manifest_file = download_dir / "result_manifest.json"
-            if not manifest_file.is_file():
-                if status.get("status") == "ERROR":
+            # The driver records its exact failure in summary.json; prefer it
+            # over Kaggle's generic "kernel failed".
+            kernel_failure = _summary_failure(download_dir) if kernel_error else None
+
+            def kernel_failure_payload() -> dict[str, Any] | None:
+                if kernel_failure is None:
+                    return None
+                code = (
+                    LOW_REGISTRATION_CODE
+                    if kernel_failure["code"] == LOW_REGISTRATION_CODE
+                    else KAGGLE_KERNEL_ERROR_CODE
+                )
+                details: dict[str, Any] = {"kernel": kernel_ref}
+                hint = kernel_failure.get("hint")
+                if isinstance(hint, str) and hint:
+                    details["hint"] = hint
+                return {"code": code, "message": kernel_failure["message"], "details": details}
+
+            def kernel_error_result() -> dict[str, Any]:
+                payload = kernel_failure_payload()
+                if payload is None:
                     return fail(
-                        "KAGGLE_KERNEL_ERROR",
+                        KAGGLE_KERNEL_ERROR_CODE,
                         status.get("failure") or "Kaggle kernel failed",
                         {"kernel": kernel_ref},
                     )
+                return fail(payload["code"], payload["message"], payload["details"])
+
+            manifest_file = download_dir / "result_manifest.json"
+            if not manifest_file.is_file():
+                if status.get("status") == "ERROR":
+                    return kernel_error_result()
                 return fail(
                     "KAGGLE_NO_OUTPUT",
                     "Kaggle kernel finished without result_manifest.json",
@@ -688,11 +728,7 @@ class Worker:
 
             manifest_status = str(manifest.get("status") or "").lower()
             if status.get("status") == "ERROR" and manifest_status != "failed":
-                return fail(
-                    "KAGGLE_KERNEL_ERROR",
-                    status.get("failure") or "Kaggle kernel failed",
-                    {"kernel": kernel_ref},
-                )
+                return kernel_error_result()
 
             self._report(run, "importing", started, kernel=kernel_ref)
             self._heartbeat_while(
@@ -702,11 +738,13 @@ class Worker:
             for warning in warnings:
                 log(f"import warning: {warning}")
             log(f"output imported: manifest status={manifest_status or 'missing'}")
+            payload = kernel_failure_payload() if kernel_error else None
             return {
                 "returncode": 0 if manifest_status == "completed" else 1,
                 "stdout": f"kaggle manifest status={manifest_status or 'missing'}",
                 "stderr": "",
                 "cancelled": False,
+                "error_json": json.dumps(payload) if payload is not None else None,
             }
 
     def _poll_kaggle(
@@ -784,6 +822,9 @@ class Worker:
             fields["error_json"] = json.dumps(
                 {"code": "CANCELLED", "message": "Run cancelled by request", "retryable": True}
             )
+        elif exec_result.get("error_json"):
+            # A Kaggle kernel error already resolved to the driver's own failure.
+            fields["error_json"] = exec_result["error_json"]
         elif isinstance(manifest, dict) and manifest.get("failure"):
             fields["error_json"] = json.dumps(manifest["failure"])
         elif status == "PENDING_GPU_VALIDATION":
@@ -863,8 +904,14 @@ class Worker:
         except Exception:
             traceback.print_exc()
 
+        last_recovery = time.monotonic()
         while not self._stop:
             try:
+                if time.monotonic() - last_recovery >= RECOVERY_INTERVAL_SECONDS:
+                    # A worker killed mid-run leaves its run TRAINING forever;
+                    # recovery must repeat, not only happen at startup.
+                    self.recover()
+                    last_recovery = time.monotonic()
                 if not self.run_once():
                     time.sleep(self.poll_interval)
             except Exception:
