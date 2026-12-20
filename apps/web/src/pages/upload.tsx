@@ -4,8 +4,11 @@ import { Link, useParams } from "react-router-dom";
 import {
   createDataset,
   createRun,
+  datasetRunnableReason,
+  datasetStatusLabel,
   errorMessage,
   getKaggleStatus,
+  isDatasetRunnable,
   listDatasets,
   uploadDatasetFiles,
 } from "../lib/api";
@@ -202,9 +205,7 @@ export default function UploadPage() {
       .then((next) => {
         if (cancelled) return;
         setAvailableDatasets(next);
-        setRunDatasetId(
-          next.find((item) => item.image_count > 0 || item.source_type === "video")?.id ?? "",
-        );
+        setRunDatasetId(next.find(isDatasetRunnable)?.id ?? "");
       })
       .catch((err) => {
         if (!cancelled) setDatasetsError(errorMessage(err));
@@ -214,20 +215,23 @@ export default function UploadPage() {
     };
   }, [projectId]);
 
-  // Runs can target any dataset that already has images, including ones from
-  // an earlier visit; the in-session upload dataset wins when present.
-  const selectableDatasets = availableDatasets.filter(
-    (item) => item.image_count > 0 || item.source_type === "video",
-  );
-  if (
-    dataset &&
-    (datasetImageCount > 0 || dataset.source_type === "video") &&
-    !selectableDatasets.some((item) => item.id === dataset.id)
-  ) {
-    selectableDatasets.unshift({ ...dataset, image_count: datasetImageCount });
+  // Every known dataset is listed; only ones with usable stored files can run.
+  const runDatasets = [...availableDatasets];
+  if (dataset && !runDatasets.some((item) => item.id === dataset.id)) {
+    runDatasets.unshift({
+      ...dataset,
+      image_count: datasetImageCount,
+      // The in-session counts are fresher than any earlier server status.
+      effective_status: undefined,
+      storage_present: undefined,
+      stored_file_count: undefined,
+    });
   }
+  const runnableDatasets = runDatasets.filter(isDatasetRunnable);
   const runDataset =
-    selectableDatasets.find((item) => item.id === runDatasetId) ?? selectableDatasets[0] ?? null;
+    runDatasets.find((item) => item.id === runDatasetId && isDatasetRunnable(item)) ??
+    runnableDatasets[0] ??
+    null;
   // Frame sampling applies to a chosen video file or a selected video capture.
   const videoCapture = video !== null || runDataset?.source_type === "video";
   const recommendedStride = videoCapture ? RECOMMENDED_VIDEO_STRIDE : RECOMMENDED_STRIDE;
@@ -470,17 +474,19 @@ export default function UploadPage() {
       }
       setAvailableDatasets((previous) => {
         const sourceType = selectedVideo ? "video" : target.source_type;
+        // The upload just stored real files, so the derived status is fresh.
+        const fresh: Dataset = {
+          ...target,
+          source_type: sourceType,
+          image_count: result.image_count,
+          storage_present: true,
+          stored_file_count: selectedVideo ? 1 : result.image_count,
+          effective_status: "ready",
+        };
         if (!previous.some((item) => item.id === target.id)) {
-          return [
-            { ...target, source_type: sourceType, image_count: result.image_count },
-            ...previous,
-          ];
+          return [fresh, ...previous];
         }
-        return previous.map((item) =>
-          item.id === target.id
-            ? { ...item, source_type: sourceType, image_count: result.image_count }
-            : item,
-        );
+        return previous.map((item) => (item.id === target.id ? fresh : item));
       });
       clearImages();
     } catch (err) {
@@ -842,7 +848,7 @@ export default function UploadPage() {
         </div>
       )}
 
-      {runDataset && (
+      {runDatasets.length > 0 && (
         <section className="mt-8 border-t border-gray-200 dark:border-neutral-800 pt-6">
           <h2 className="mb-1 text-xl font-bold">Configure reconstruction run</h2>
           <p className="mb-4 text-sm text-gray-600 dark:text-gray-400">
@@ -850,27 +856,39 @@ export default function UploadPage() {
             status, logs and metrics reported by the worker.
           </p>
 
+          {!runDataset && (
+            <p className="mb-4 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-sm text-amber-800 dark:text-amber-200">
+              No dataset can start a run:{" "}
+              {runDatasets
+                .map((item) => `${item.name} (${datasetRunnableReason(item)})`)
+                .join("; ")}
+              .
+            </p>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2">
-            {selectableDatasets.length > 1 && (
+            {runDatasets.length > 1 && (
               <label className="text-sm sm:col-span-2">
                 <span className="mb-1 block font-medium">Dataset</span>
                 <select
-                  value={runDataset.id}
+                  value={runDataset?.id ?? ""}
                   onChange={(event) => setRunDatasetId(event.target.value)}
                   className="w-full rounded border border-gray-300 dark:border-neutral-700 px-2 py-1.5 sm:w-96"
                 >
-                  {selectableDatasets.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.name} ·{" "}
-                      {item.source_type === "video"
-                        ? "video capture"
-                        : `${item.image_count} image(s)`}
-                    </option>
-                  ))}
+                  {runDatasets.map((item) => {
+                    const reason = datasetRunnableReason(item);
+                    return (
+                      <option key={item.id} value={item.id} disabled={reason !== null}>
+                        {item.name} · {datasetStatusLabel(item)}
+                        {reason ? ` · ${reason}` : ""}
+                      </option>
+                    );
+                  })}
                 </select>
                 <span className="mt-1 block text-xs text-gray-500 dark:text-gray-400">
-                  The run trains on this dataset's images, or on frames extracted from its
-                  video.
+                  {runDataset
+                    ? "The run trains on this dataset's images, or on frames extracted from its video."
+                    : "No dataset has stored images or video; upload files first."}
                 </span>
               </label>
             )}
@@ -1091,7 +1109,7 @@ export default function UploadPage() {
           <button
             type="button"
             onClick={handleCreateRun}
-            disabled={runBusy}
+            disabled={runBusy || !runDataset}
             className="mt-4 rounded bg-gray-900 px-4 py-2 text-sm text-white hover:bg-gray-700 disabled:opacity-50 dark:bg-neutral-100 dark:text-neutral-900 dark:hover:bg-neutral-300"
           >
             {runBusy ? "Creating run…" : "Create run"}

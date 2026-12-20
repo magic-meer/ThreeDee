@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from sqlalchemy import text
@@ -10,17 +12,68 @@ from sqlalchemy import text
 from backend.app.db.session import get_session
 from backend.app.db.models import Dataset, Project
 from backend.app.services.upload_service import (
+    IMAGE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
     UploadError,
     UploadService,
     build_manifest,
+    datasets_root,
     validate_dataset_id,
 )
 
 router = APIRouter(tags=["datasets"])
 upload_service = UploadService()
 
+EXTERNAL_DATASET_SOURCE_TYPE = "external_import"
+USABLE_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+# A read must stay cheap even for a huge dataset directory; counts are capped.
+MAX_STORAGE_WALK_FILES = 10_000
+
+
+def dataset_storage_state(dataset: Dataset) -> tuple[bool, int]:
+    """(storage_present, usable file count) read from disk, never from the DB.
+
+    The walk is bounded and never follows symlinks, and a storage path outside
+    DATASETS_ROOT is not walked at all.
+    """
+    if not dataset.storage_path:
+        return False, 0
+    root = datasets_root().resolve()
+    path = Path(dataset.storage_path).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    path = path.resolve()
+    if not path.is_relative_to(root) or not path.is_dir():
+        return False, 0
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
+        base = Path(dirpath)
+        dirnames[:] = [name for name in dirnames if not (base / name).is_symlink()]
+        for name in filenames:
+            candidate = base / name
+            if candidate.is_symlink() or candidate.suffix.lower() not in USABLE_EXTENSIONS:
+                continue
+            count += 1
+            if count >= MAX_STORAGE_WALK_FILES:
+                return True, count
+    return True, count
+
+
+def dataset_effective_status(
+    dataset: Dataset, storage_present: bool, stored_file_count: int
+) -> str:
+    """The honest status for reads: disk decides, the stored value only fills gaps."""
+    if not dataset.storage_path:
+        if dataset.source_type == EXTERNAL_DATASET_SOURCE_TYPE:
+            return "external_import"
+        return dataset.status
+    if not storage_present:
+        return "missing"
+    return "ready" if stored_file_count > 0 else "empty"
+
 
 def _dataset_to_dict(dataset: Dataset) -> dict:
+    storage_present, stored_file_count = dataset_storage_state(dataset)
     return {
         "id": dataset.id,
         "project_id": dataset.project_id,
@@ -29,6 +82,11 @@ def _dataset_to_dict(dataset: Dataset) -> dict:
         "storage_path": dataset.storage_path,
         "manifest_path": dataset.manifest_path,
         "status": dataset.status,
+        "storage_present": storage_present,
+        "stored_file_count": stored_file_count,
+        "effective_status": dataset_effective_status(
+            dataset, storage_present, stored_file_count
+        ),
         "image_count": dataset.image_count,
         "width": dataset.width,
         "height": dataset.height,

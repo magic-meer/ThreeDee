@@ -15,6 +15,11 @@ from pathlib import Path, PurePosixPath
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 
+from backend.app.api.routes.datasets import (
+    EXTERNAL_DATASET_SOURCE_TYPE,
+    dataset_effective_status,
+    dataset_storage_state,
+)
 from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
@@ -33,6 +38,7 @@ TERMINAL_RUN_STATUSES = ("COMPLETED", "FAILED", "CANCELLED", "PENDING_GPU_VALIDA
 # The worker heartbeats every 15s; four missed beats (strictly 60s) means it is gone.
 HEARTBEAT_ALIVE_SECONDS = 60.0
 RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+KNOWN_METHODS = ("nerfacto", "splatfacto", "tiny_nerf", "mock")
 DEFAULT_TAIL_LINES = 200
 MAX_TAIL_LINES = 5000
 MAX_TAIL_BYTES = 256 * 1024
@@ -48,7 +54,6 @@ DEFAULT_MEDIA_TYPE = "application/octet-stream"
 # External run imports: bundles are dropped under <STORAGE_ROOT>/imports and
 # copied into <STORAGE_ROOT>/runs/<run_id> before any database row is created.
 IMPORTS_DIRNAME = "imports"
-EXTERNAL_DATASET_SOURCE_TYPE = "external_import"
 IMPORT_STATUS_MAP = {
     "completed": "COMPLETED",
     "failed": "FAILED",
@@ -508,6 +513,12 @@ async def create_run(project_id: str, run: dict) -> dict:
     dataset_id = run.get("dataset_id")
     if not dataset_id:
         raise HTTPException(status_code=422, detail="dataset_id is required")
+    method = run.get("method", "nerfacto")
+    if not isinstance(method, str) or method not in KNOWN_METHODS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"method must be one of {', '.join(KNOWN_METHODS)}",
+        )
     run_id = run.get("id")
     if run_id is None:
         run_id = str(uuid.uuid4())
@@ -522,13 +533,26 @@ async def create_run(project_id: str, run: dict) -> dict:
         dataset = session.get(Dataset, dataset_id)
         if dataset is None or dataset.project_id != project_id:
             raise HTTPException(status_code=404, detail="Dataset not found in project")
+        storage_present, stored_file_count = dataset_storage_state(dataset)
+        effective_status = dataset_effective_status(
+            dataset, storage_present, stored_file_count
+        )
+        if not storage_present or stored_file_count == 0:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Dataset is not runnable ({effective_status}): dataset has no stored "
+                    "files (external import or deleted); upload images/video or pick "
+                    "another dataset"
+                ),
+            )
         if session.get(Run, run_id):
             raise HTTPException(status_code=409, detail="Run already exists")
         record = Run(
             id=run_id,
             project_id=project_id,
             dataset_id=dataset_id,
-            method=run.get("method", "nerfacto"),
+            method=method,
             status="CREATED",
             config_json=json.dumps(run.get("config", {})),
         )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from backend.app.api import websocket as websocket_module
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
 from backend.app.main import app
+from backend.app.services.upload_service import dataset_dir
 
 
 @pytest.fixture
@@ -20,6 +22,7 @@ def storage(tmp_path, monkeypatch):
     root = tmp_path / "storage"
     root.mkdir()
     monkeypatch.setenv("STORAGE_ROOT", str(root))
+    monkeypatch.setenv("DATASETS_ROOT", str(root / "datasets"))
     return root
 
 
@@ -49,13 +52,25 @@ def _seed_run(
     progress: dict | None = None,
     error: dict | None = None,
     created_at: datetime | None = None,
+    dataset_storage: bool = True,
+    dataset_source_type: str = "images",
 ) -> None:
     session = get_session()
     try:
         if session.get(Project, "proj-1") is None:
             session.add(Project(id="proj-1", name="Project"))
+            directory = dataset_dir("ds-1")
+            if dataset_storage:
+                directory.mkdir(parents=True, exist_ok=True)
+                (directory / "frame.png").write_bytes(b"png")
             session.add(
-                Dataset(id="ds-1", project_id="proj-1", name="Dataset", source_type="images")
+                Dataset(
+                    id="ds-1",
+                    project_id="proj-1",
+                    name="Dataset",
+                    source_type=dataset_source_type,
+                    storage_path=str(directory) if dataset_storage else None,
+                )
             )
         session.add(
             Run(
@@ -582,6 +597,57 @@ def test_create_run_accepts_safe_custom_id(client):
     )
     assert response.status_code == 200
     assert response.json()["id"] == "run-2"
+
+
+def test_create_run_rejects_external_import_dataset(client):
+    _seed_run(dataset_storage=False, dataset_source_type="external_import")
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs", json={"dataset_id": "ds-1", "method": "nerfacto"}
+    )
+    assert response.status_code == 422
+    assert "external_import" in response.json()["detail"]
+
+
+def test_create_run_rejects_deleted_dataset_files(client):
+    _seed_run()
+    shutil.rmtree(dataset_dir("ds-1"))
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs", json={"dataset_id": "ds-1", "method": "nerfacto"}
+    )
+    assert response.status_code == 422
+    assert "missing" in response.json()["detail"]
+
+
+def test_create_run_rejects_empty_dataset_directory(client):
+    _seed_run(dataset_storage=False)
+    directory = dataset_dir("ds-1")
+    directory.mkdir(parents=True)
+    (directory / "notes.txt").write_text("not usable", encoding="utf-8")
+    session = get_session()
+    try:
+        session.get(Dataset, "ds-1").storage_path = str(directory)
+        session.commit()
+    finally:
+        session.close()
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs", json={"dataset_id": "ds-1", "method": "nerfacto"}
+    )
+    assert response.status_code == 422
+    assert "empty" in response.json()["detail"]
+
+
+def test_create_run_rejects_unknown_method(client):
+    _seed_run()
+
+    response = client.post(
+        "/api/v1/projects/proj-1/runs",
+        json={"dataset_id": "ds-1", "method": "does-not-exist"},
+    )
+    assert response.status_code == 422
+    assert "method" in response.json()["detail"]
 
 
 def test_websocket_error_only_change_event(client, monkeypatch):

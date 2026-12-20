@@ -81,10 +81,50 @@ export interface Dataset {
   storage_path: string | null;
   manifest_path: string | null;
   status: string;
+  // Server-derived disk state; older servers omit these.
+  storage_present?: boolean;
+  stored_file_count?: number;
+  effective_status?: string;
   image_count: number;
   width: number | null;
   height: number | null;
   created_at: string | null;
+}
+
+/** The honest dataset state, preferring the server's disk-derived status. */
+export function datasetEffectiveStatus(dataset: Dataset): string {
+  return dataset.effective_status ?? dataset.status;
+}
+
+/** Chip label: an external-import dataset reads as "imported". */
+export function datasetStatusLabel(dataset: Dataset): string {
+  const status = datasetEffectiveStatus(dataset);
+  return status === "external_import" ? "imported" : status;
+}
+
+/** Why a dataset cannot start a run, or null when it can. */
+export function datasetRunnableReason(dataset: Dataset): string | null {
+  if (dataset.effective_status !== undefined) {
+    switch (dataset.effective_status) {
+      case "ready":
+        return null;
+      case "external_import":
+        return "imported runs only; no stored images or video";
+      case "missing":
+        return "stored files are gone from disk";
+      case "empty":
+        return "the storage folder has no images or video";
+      default:
+        return `dataset status is ${dataset.effective_status}`;
+    }
+  }
+  return dataset.image_count > 0 || dataset.source_type === "video"
+    ? null
+    : "no stored images or video";
+}
+
+export function isDatasetRunnable(dataset: Dataset): boolean {
+  return datasetRunnableReason(dataset) === null;
 }
 
 export interface UploadedFile {

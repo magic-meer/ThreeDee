@@ -7,10 +7,13 @@ import ResizableSplit from "../components/resizable-split";
 import {
   cancelRun,
   createRun,
+  datasetRunnableReason,
+  datasetStatusLabel,
   errorMessage,
   getKaggleStatus,
   getProject,
   importRun,
+  isDatasetRunnable,
   listDatasets,
   listRuns,
   retryRun,
@@ -103,8 +106,11 @@ export default function ProjectDetail() {
 
   function toggleNewRun() {
     setNewRunError(null);
-    if (!showNewRun && !newRunDatasetId) {
-      setNewRunDatasetId(datasets[0]?.id ?? "");
+    if (!showNewRun) {
+      const current = datasets.find((item) => item.id === newRunDatasetId);
+      if (!current || !isDatasetRunnable(current)) {
+        setNewRunDatasetId((datasets.find(isDatasetRunnable) ?? datasets[0])?.id ?? "");
+      }
     }
     setShowNewRun((open) => !open);
   }
@@ -113,8 +119,14 @@ export default function ProjectDetail() {
     event.preventDefault();
     if (!projectId || newRunBusy) return;
     setNewRunError(null);
-    if (!newRunDatasetId) {
+    const selectedDataset = datasets.find((item) => item.id === newRunDatasetId);
+    if (!selectedDataset) {
       setNewRunError("Choose a dataset.");
+      return;
+    }
+    const notRunnable = datasetRunnableReason(selectedDataset);
+    if (notRunnable) {
+      setNewRunError(`This dataset cannot start a run: ${notRunnable}.`);
       return;
     }
     if (!Number.isInteger(newRunIterations) || newRunIterations < 1) {
@@ -132,7 +144,7 @@ export default function ProjectDetail() {
       max_side: newRunMaxSide,
       smoke_stride: DEFAULT_SMOKE_STRIDE,
     };
-    if (datasets.find((item) => item.id === newRunDatasetId)?.source_type === "video") {
+    if (selectedDataset.source_type === "video") {
       config.video_fps = newRunVideoFps;
       config.video_max_frames = newRunVideoMaxFrames;
     }
@@ -322,14 +334,20 @@ export default function ProjectDetail() {
                         onChange={(event) => setNewRunDatasetId(event.target.value)}
                         className="field w-full"
                       >
-                        {datasets.map((dataset) => (
-                          <option key={dataset.id} value={dataset.id}>
-                            {shortId(dataset.id)} · {dataset.name} ·{" "}
-                            {dataset.source_type === "video"
-                              ? "video capture"
-                              : `${dataset.image_count} images`}
-                          </option>
-                        ))}
+                        {datasets.map((dataset) => {
+                          const reason = datasetRunnableReason(dataset);
+                          return (
+                            <option
+                              key={dataset.id}
+                              value={dataset.id}
+                              disabled={reason !== null}
+                            >
+                              {shortId(dataset.id)} · {dataset.name} ·{" "}
+                              {datasetStatusLabel(dataset)}
+                              {reason ? ` · ${reason}` : ""}
+                            </option>
+                          );
+                        })}
                       </select>
                     </label>
 
@@ -643,7 +661,10 @@ export default function ProjectDetail() {
                           </div>
                         </td>
                         <td className="px-3 py-1.5">
-                          <StatusBadge status={dataset.status} />
+                          <StatusBadge status={datasetStatusLabel(dataset)} />
+                          <span className="ml-1 font-mono text-[10px] text-neutral-500 dark:text-neutral-400">
+                            {dataset.stored_file_count ?? dataset.image_count} files
+                          </span>
                         </td>
                         <td className="px-3 py-1.5 text-right font-mono tabular-nums">
                           {dataset.image_count}
