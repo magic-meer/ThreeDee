@@ -13,6 +13,7 @@ import {
 } from "../../lib/api";
 import type { Dataset, KaggleStatus, Project, Run } from "../../lib/api";
 import { formatDate, shortId } from "../../lib/format";
+import { displayStatus } from "../../pages/run-detail";
 import { formatGpuDuration, kaggleDispatchBlockedReason } from "../kaggle-status";
 import {
   applyTheme,
@@ -25,6 +26,20 @@ import type { ThemeMode } from "../../lib/theme";
 
 const DRAWER_KEY = "threedee:drawer";
 const SIDE_PANEL_KEY = "threedee:side-panel";
+
+// The shell's context (drawer + side panel) follows a live run at the same
+// cadence as the run page, so a terminal transition is never missed.
+const CONTEXT_POLL_MS = 5000;
+const TERMINAL_RUN_STATUSES = new Set([
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+  "PENDING_GPU_VALIDATION",
+]);
+
+function isActiveRun(run: Run): boolean {
+  return !TERMINAL_RUN_STATUSES.has(run.status.toUpperCase());
+}
 
 const THEME_LABELS: Record<ThemeMode, string> = {
   system: "system theme",
@@ -108,7 +123,10 @@ function ContextPanel({
           <dl className="mt-2 space-y-1">
             <MetaRow label="id" value={<span title={run.id}>{shortId(run.id)}</span>} />
             <MetaRow label="method" value={run.method} />
-            <MetaRow label="status" value={run.status} />
+            <MetaRow
+              label="status"
+              value={<span title={`API status: ${run.status}`}>{displayStatus(run)}</span>}
+            />
             <MetaRow label="dataset" value={<span title={run.dataset_id}>{shortId(run.dataset_id)}</span>} />
             <MetaRow label="project" value={<Link to={`/projects/${run.project_id}`} className="underline">{shortId(run.project_id)}</Link>} />
             <MetaRow label="created" value={formatDate(run.created_at)} />
@@ -135,8 +153,12 @@ function ContextPanel({
           </p>
         )}
         {contextError && (
-          <p className="mt-2 rounded-sm border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-1.5 text-[11px] text-red-700 dark:text-red-300">
-            {contextError}
+          <p
+            className="mt-2 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-amber-600 dark:text-amber-400"
+            title={contextError}
+          >
+            <span aria-hidden className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
+            stale · retrying
           </p>
         )}
       </section>
@@ -254,42 +276,60 @@ export default function AppShell() {
     };
   }, []);
 
-  // Context for the drawer and side panel: the current project (with its runs)
-  // or the current run (with its project's runs).
+  // Context for the drawer and side panel: the current project (with its runs
+  // and datasets) or the current run (with its project's runs). One timer per
+  // route, re-armed only after a tick completes (no overlapping requests), and
+  // stopped once every run it watches is terminal.
   useEffect(() => {
     let cancelled = false;
+    let timer: number | undefined;
     setProject(null);
     setDatasets([]);
     setRun(null);
     setRuns([]);
     setContextError(null);
-    if (projectId) {
-      Promise.all([getProject(projectId), listDatasets(projectId), listRuns(projectId)])
-        .then(([nextProject, nextDatasets, nextRuns]) => {
+    if (!projectId && !runId) return;
+
+    async function tick() {
+      let keepPolling = false;
+      try {
+        if (projectId) {
+          const [nextProject, nextDatasets, nextRuns] = await Promise.all([
+            getProject(projectId),
+            listDatasets(projectId),
+            listRuns(projectId),
+          ]);
           if (cancelled) return;
           setProject(nextProject);
           setDatasets(nextDatasets);
           setRuns(nextRuns);
-        })
-        .catch((err) => {
-          if (!cancelled) setContextError(errorMessage(err));
-        });
-    } else if (runId) {
-      getRun(runId)
-        .then((nextRun) => {
-          if (cancelled) return null;
+          setContextError(null);
+          keepPolling = nextRuns.some(isActiveRun);
+        } else if (runId) {
+          const nextRun = await getRun(runId);
+          if (cancelled) return;
           setRun(nextRun);
-          return listRuns(nextRun.project_id);
-        })
-        .then((nextRuns) => {
-          if (!cancelled && nextRuns) setRuns(nextRuns);
-        })
-        .catch((err) => {
-          if (!cancelled) setContextError(errorMessage(err));
-        });
+          setContextError(null);
+          keepPolling = isActiveRun(nextRun);
+          const nextRuns = await listRuns(nextRun.project_id);
+          if (!cancelled) setRuns(nextRuns);
+        }
+      } catch (err) {
+        if (cancelled) return;
+        // Keep the last data on screen; the panel marks it stale and the next
+        // tick retries.
+        setContextError(errorMessage(err));
+        keepPolling = true;
+      }
+      if (!cancelled && keepPolling) {
+        timer = window.setTimeout(() => void tick(), CONTEXT_POLL_MS);
+      }
     }
+
+    void tick();
     return () => {
       cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [projectId, runId]);
 
