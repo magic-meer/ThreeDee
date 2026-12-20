@@ -8,15 +8,17 @@ import {
   downloadArtifactWithProgress,
   errorMessage,
   fetchArtifact,
+  getKaggleStatus,
   getRun,
   getRunArtifacts,
   getRunLogs,
   getRunMetrics,
   isNotFound,
   listDatasets,
+  reconcileRun,
   retryRun,
 } from "../lib/api";
-import type { Artifact, MissingArtifact, Run } from "../lib/api";
+import type { Artifact, MissingArtifact, ReconcileRunResult, Run } from "../lib/api";
 import { elapsedSeconds, formatBytes, formatDate, formatDuration } from "../lib/format";
 import { describeEstimate, estimateRun, formatEstimateSpan } from "../lib/estimate";
 
@@ -371,6 +373,10 @@ export default function RunDetail() {
   const [metricsWarnings, setMetricsWarnings] = useState<string[]>([]);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reconciling, setReconciling] = useState(false);
+  const [reconcileResult, setReconcileResult] = useState<ReconcileRunResult | null>(null);
+  const [reconcileError, setReconcileError] = useState<string | null>(null);
+  const [kaggleConfigured, setKaggleConfigured] = useState<boolean | null>(null);
   const [download, setDownload] = useState<ArtifactDownloadState>({ status: "idle" });
   const [downloadedPaths, setDownloadedPaths] = useState<Set<string>>(() => new Set());
   const [fetchingPath, setFetchingPath] = useState<string | null>(null);
@@ -383,6 +389,11 @@ export default function RunDetail() {
   const downloadAbortRef = useRef<AbortController | null>(null);
   const timerAnchor = run?.started_at ?? run?.created_at ?? null;
   const timerFrozenAt = run?.finished_at ?? null;
+  const rawProgress = run?.progress ?? {};
+  const kernelRef =
+    typeof rawProgress.kernel === "string" && rawProgress.kernel.trim()
+      ? rawProgress.kernel
+      : null;
 
   const load = useCallback(async (): Promise<Run | null> => {
     if (!runId) return null;
@@ -459,6 +470,10 @@ export default function RunDetail() {
     setMetricsError(null);
     setMetricsWarnings([]);
     setActionError(null);
+    setReconciling(false);
+    setReconcileResult(null);
+    setReconcileError(null);
+    setKaggleConfigured(null);
     downloadAbortRef.current?.abort();
     downloadAbortRef.current = null;
     setDownload({ status: "idle" });
@@ -492,6 +507,23 @@ export default function RunDetail() {
       downloadAbortRef.current = null;
     };
   }, [load, runId]);
+
+  useEffect(() => {
+    // Only needed to disable "Check Kaggle" when the server has no credentials;
+    // an unreachable status endpoint leaves it enabled and the server decides.
+    if (!run || run.status.toUpperCase() !== "FAILED" || !kernelRef) return;
+    let cancelled = false;
+    getKaggleStatus()
+      .then((status) => {
+        if (!cancelled) setKaggleConfigured(status.configured);
+      })
+      .catch(() => {
+        if (!cancelled) setKaggleConfigured(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [run?.id, run?.status, kernelRef]);
 
   useEffect(() => {
     // One second ticks only while the run is live; a finished run is frozen at
@@ -553,6 +585,24 @@ export default function RunDetail() {
       setActionError(errorMessage(err));
     } finally {
       setActionBusy(false);
+    }
+  }
+
+  async function handleReconcile() {
+    if (!run) return;
+    setReconciling(true);
+    setReconcileError(null);
+    setReconcileResult(null);
+    try {
+      // The server asks Kaggle for the kernel's real status and imports its
+      // output only when the kernel actually completed.
+      const result = await reconcileRun(run.id);
+      setReconcileResult(result);
+      await load();
+    } catch (err) {
+      setReconcileError(errorMessage(err));
+    } finally {
+      setReconciling(false);
     }
   }
 
@@ -910,6 +960,39 @@ export default function RunDetail() {
           <p className="font-semibold">Run failed</p>
           {errorHeadline && <p className="mt-1">{errorHeadline}</p>}
           <p className="mt-1">See the error details and log tail below.</p>
+          {kernelRef && (
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => void handleReconcile()}
+                disabled={reconciling || kaggleConfigured === false}
+                title={
+                  kaggleConfigured === false
+                    ? "Kaggle is not configured on the server"
+                    : "Ask Kaggle for this run's kernel status and import its output if it completed"
+                }
+                className="rounded border border-gray-300 px-3 py-1 text-sm hover:bg-gray-100 disabled:opacity-50 dark:border-neutral-700 dark:hover:bg-neutral-800"
+              >
+                {reconciling ? "Checking Kaggle…" : "Check Kaggle"}
+              </button>
+              <span className="text-xs text-gray-600 dark:text-gray-400">
+                Kernel <span className="font-mono">{kernelRef}</span>
+                {kaggleConfigured === false ? " · Kaggle is not configured" : ""}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {(reconcileError || reconcileResult) && (
+        <div className="mt-3 rounded border border-gray-300 p-3 text-sm dark:border-neutral-700">
+          <p className="font-semibold">Kaggle reconcile</p>
+          {reconcileError && (
+            <p className="mt-1 text-red-700 dark:text-red-300">{reconcileError}</p>
+          )}
+          {reconcileResult && (
+            <p className="mt-1 text-gray-700 dark:text-gray-300">{reconcileResult.message}</p>
+          )}
         </div>
       )}
 

@@ -648,15 +648,27 @@ class FakeKaggleClient:
     calls: list[dict] = []
     error: Exception | None = None
     files: dict[str, bytes] = {}
+    status_calls: list[str] = []
+    kernel_status: dict = {"status": "COMPLETE", "failure": None}
+    status_error: Exception | None = None
 
     @classmethod
     def reset(cls) -> None:
         cls.calls = []
         cls.error = None
         cls.files = {}
+        cls.status_calls = []
+        cls.kernel_status = {"status": "COMPLETE", "failure": None}
+        cls.status_error = None
 
     def __init__(self, api=None) -> None:
         pass
+
+    def get_kernel_status(self, kernel_ref):
+        type(self).status_calls.append(kernel_ref)
+        if type(self).status_error is not None:
+            raise type(self).status_error
+        return dict(type(self).kernel_status)
 
     def download_kernel_output(self, kernel_ref, dest_dir, file_pattern=None):
         type(self).calls.append(
@@ -687,6 +699,8 @@ def _seed_remote_run(
     *,
     kernel: str | None = "alice/threedee-remote-run-1",
     relative: str = "exports/scene.ply",
+    status: str = "COMPLETED",
+    error: dict | None = None,
 ):
     output = storage / "runs" / "run-1"
     output.mkdir(parents=True, exist_ok=True)
@@ -701,8 +715,9 @@ def _seed_remote_run(
     _seed_run(
         output_path=str(output),
         manifest_path=str(manifest_path),
-        status="COMPLETED",
+        status=status,
         progress=progress,
+        error=error,
     )
     return output
 
@@ -825,3 +840,189 @@ def test_fetch_artifact_rejects_traversal(client, storage, fake_kaggle):
     assert response.status_code == 400
     assert "do not serve" not in response.text
     assert fake_kaggle.calls == []
+
+
+@pytest.fixture
+def kaggle_env(monkeypatch):
+    monkeypatch.setenv("KAGGLE_USERNAME", "alice")
+    monkeypatch.setenv("KAGGLE_API_TOKEN", "secret")
+
+
+def _reconcile_manifest(**overrides) -> dict:
+    manifest = {
+        "schema_version": "1.0",
+        "job_id": "run-1",
+        "method": "nerfacto",
+        "status": "completed",
+        "metrics": {
+            "psnr": {"name": "psnr", "value": 21.4, "unit": "dB", "split": "eval"},
+            "ssim": {"name": "ssim", "value": None, "unit": "score", "split": "eval"},
+        },
+        "artifacts": [
+            {"kind": "gaussian_ply", "relative_path": "splat.ply"},
+            {"kind": "render", "relative_path": "renders/frame.png"},
+        ],
+    }
+    manifest.update(overrides)
+    return manifest
+
+
+def _rows():
+    session = get_session()
+    try:
+        metrics = {
+            row.name: row.value
+            for row in session.query(Metric).filter(Metric.run_id == "run-1").all()
+        }
+        artifacts = [
+            row.relative_path
+            for row in session.query(Artifact).filter(Artifact.run_id == "run-1").all()
+        ]
+    finally:
+        session.close()
+    return metrics, artifacts
+
+
+def test_reconcile_unknown_run_404(client):
+    assert client.post("/api/v1/runs/nope/reconcile").status_code == 404
+
+
+def test_reconcile_without_kernel_conflicts(client, storage, fake_kaggle, kaggle_env):
+    _seed_remote_run(storage, kernel=None, status="FAILED")
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 409
+    assert "kernel" in response.json()["detail"]
+    assert fake_kaggle.status_calls == []
+
+
+def test_reconcile_unconfigured_kaggle_conflicts(
+    client, storage, fake_kaggle, monkeypatch
+):
+    for name in ("KAGGLE_USERNAME", "KAGGLE_API_TOKEN", "KAGGLE_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    _seed_remote_run(storage, status="FAILED")
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 409
+    assert "not configured" in response.json()["detail"]
+    assert fake_kaggle.status_calls == []
+
+
+def test_reconcile_kaggle_client_error_is_bad_gateway(
+    client, storage, fake_kaggle, kaggle_env
+):
+    _seed_remote_run(storage, status="FAILED")
+    fake_kaggle.status_error = RuntimeError("kaggle is down")
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 502
+    assert "Kaggle status check failed" in response.json()["detail"]
+    assert "kaggle is down" in response.json()["detail"]
+
+
+def test_reconcile_running_keeps_run_status(client, storage, fake_kaggle, kaggle_env):
+    _seed_remote_run(storage, status="FAILED", error={"code": "NETWORK"})
+    fake_kaggle.kernel_status = {"status": "RUNNING", "failure": None}
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kernel_status"] == "RUNNING"
+    assert body["run_status"] == "FAILED"
+    assert "still running" in body["message"]
+    detail = client.get("/api/v1/runs/run-1").json()
+    assert detail["status"] == "FAILED"
+    assert detail["progress"]["kernel_status"] == "RUNNING"
+    assert detail["progress"]["stage"] == "kernel_running"
+    # Nothing was downloaded or imported while the kernel is still running.
+    assert fake_kaggle.calls == []
+
+
+def test_reconcile_kernel_error_records_error_without_metrics(
+    client, storage, fake_kaggle, kaggle_env
+):
+    _seed_remote_run(storage, status="FAILED")
+    fake_kaggle.kernel_status = {"status": "ERROR", "failure": "CUDA out of memory"}
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kernel_status"] == "ERROR"
+    assert "CUDA out of memory" in body["message"]
+    detail = client.get("/api/v1/runs/run-1").json()
+    assert detail["status"] == "FAILED"
+    assert detail["error"] == {"code": "KAGGLE_KERNEL_ERROR", "message": "CUDA out of memory"}
+    assert _rows() == ({}, [])
+    assert fake_kaggle.calls == []
+
+
+def test_reconcile_complete_imports_output_and_is_idempotent(
+    client, storage, fake_kaggle, kaggle_env
+):
+    from backend.app.services.kaggle_executor import KERNEL_OUTPUT_PATTERN
+
+    _seed_remote_run(
+        storage, status="FAILED", error={"code": "NETWORK", "message": "network outage"}
+    )
+    fake_kaggle.files = {
+        "result_manifest.json": json.dumps(_reconcile_manifest()).encode("utf-8"),
+        "splat.ply": b"ply-bytes",
+        "renders/frame.png": b"png",
+    }
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["kernel_status"] == "COMPLETE"
+    assert body["run_status"] == "COMPLETED"
+    assert body["artifacts_imported"] == 2
+    assert [metric["name"] for metric in body["metrics"]] == ["psnr"]
+    assert "psnr 21.4 dB" in body["message"]
+    assert fake_kaggle.status_calls == ["alice/threedee-remote-run-1"]
+    assert fake_kaggle.calls[0]["file_pattern"] == KERNEL_OUTPUT_PATTERN
+    detail = client.get("/api/v1/runs/run-1").json()
+    assert detail["status"] == "COMPLETED"
+    assert detail["error"] is None
+    assert detail["progress"]["kernel_status"] == "COMPLETE"
+    metrics, artifacts = _rows()
+    assert metrics == {"psnr": 21.4}
+    assert sorted(artifacts) == ["renders/frame.png", "splat.ply"]
+
+    again = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert again.status_code == 200
+    assert again.json()["run_status"] == "COMPLETED"
+    # No second Kaggle call and no duplicated rows.
+    assert fake_kaggle.status_calls == ["alice/threedee-remote-run-1"]
+    assert _rows() == ({"psnr": 21.4}, artifacts)
+
+
+def test_reconcile_falls_back_to_summary_json(client, storage, fake_kaggle, kaggle_env):
+    output = storage / "runs" / "run-1"
+    output.mkdir(parents=True)
+    _seed_run(
+        output_path=str(output),
+        status="FAILED",
+        progress={"kernel": "alice/threedee-remote-run-1"},
+    )
+    fake_kaggle.files = {
+        "summary.json": json.dumps(
+            {"status": "completed", "metrics": {"psnr": 18.2, "lpips": None}}
+        ).encode("utf-8")
+    }
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 200
+    assert response.json()["run_status"] == "COMPLETED"
+    metrics, artifacts = _rows()
+    # A null metric stays unmeasured: only psnr becomes a row.
+    assert metrics == {"psnr": 18.2}
+    assert artifacts == []

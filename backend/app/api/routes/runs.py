@@ -18,7 +18,12 @@ from fastapi.responses import FileResponse
 from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
-from backend.app.services.kaggle_executor import KaggleClient, _short_error
+from backend.app.services.kaggle_executor import (
+    KERNEL_OUTPUT_PATTERN,
+    KaggleClient,
+    _short_error,
+    kaggle_configured,
+)
 
 router = APIRouter(tags=["runs"])
 
@@ -896,6 +901,193 @@ def fetch_artifact(run_id: str, artifact_name: str) -> dict:
                 status_code=502, detail=f"Kaggle output did not contain {artifact_name}"
             )
         return cached()
+    finally:
+        session.close()
+
+
+@router.post("/runs/{run_id}/reconcile")
+def reconcile_run(run_id: str) -> dict:
+    """Reconcile a run with its Kaggle kernel after a lost dispatch.
+
+    The kernel keeps running when the app loses the network, so a run can be
+    FAILED while its kernel later completes. This asks Kaggle for the real
+    status and, when the kernel completed, imports its output with the same
+    helpers the worker uses. Safe to click repeatedly: a COMPLETED run is
+    returned as-is and artifacts are deduplicated by relative_path.
+    """
+    session = get_session()
+    try:
+        run = session.get(Run, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        kernel_ref = _kernel_ref(run)
+        if kernel_ref is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Run has no Kaggle kernel reference to reconcile",
+            )
+        configured, missing = kaggle_configured()
+        if not configured:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Kaggle is not configured (missing {', '.join(missing)})",
+            )
+        progress = _json_column(run.progress_json, {})
+        if not isinstance(progress, dict):
+            progress = {}
+
+        if run.status == "COMPLETED":
+            return {
+                "kernel_status": progress.get("kernel_status"),
+                "run_status": run.status,
+                "message": "Run is already completed; nothing to reconcile",
+                "metrics": [],
+                "artifacts_imported": 0,
+            }
+
+        try:
+            client = KaggleClient()
+            kernel = client.get_kernel_status(kernel_ref)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Kaggle status check failed: {_short_error(exc)}"
+            ) from exc
+        kernel_status = str(kernel.get("status") or "").strip().upper()
+
+        def store_progress(stage: str | None = None) -> None:
+            progress["kernel_status"] = kernel_status
+            if stage is not None:
+                progress["stage"] = stage
+            run.progress_json = json.dumps(progress)
+            session.commit()
+
+        if kernel_status in ("RUNNING", "QUEUED"):
+            store_progress("kernel_running" if kernel_status == "RUNNING" else "kernel_queued")
+            return {
+                "kernel_status": kernel_status,
+                "run_status": run.status,
+                "message": (
+                    f"Kernel still {kernel_status.lower()} on Kaggle; the run status was left "
+                    "unchanged - check again later"
+                ),
+            }
+
+        if kernel_status == "ERROR":
+            raw_failure = kernel.get("failure")
+            message = (
+                raw_failure
+                if isinstance(raw_failure, str) and raw_failure
+                else "Kaggle kernel failed"
+            )
+            run.error_json = json.dumps({"code": "KAGGLE_KERNEL_ERROR", "message": message})
+            store_progress()
+            return {
+                "kernel_status": kernel_status,
+                "run_status": run.status,
+                "message": message,
+            }
+
+        if kernel_status != "COMPLETE":
+            store_progress()
+            return {
+                "kernel_status": kernel_status or "UNKNOWN",
+                "run_status": run.status,
+                "message": (
+                    f"Kaggle reported kernel status {kernel_status or 'unknown'}; "
+                    "nothing to reconcile"
+                ),
+            }
+
+        output_dir = _run_output_dir(run)
+        try:
+            client.download_kernel_output(
+                kernel_ref, output_dir, file_pattern=KERNEL_OUTPUT_PATTERN
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"Kaggle output download failed: {_short_error(exc)}"
+            ) from exc
+
+        warnings: list[str] = []
+        manifest = _read_json_object(output_dir / "result_manifest.json", warnings)
+        if manifest is None:
+            manifest = _read_json_object(_manifest_path(run), warnings)
+        if manifest is None:
+            manifest = _read_json_object(output_dir / "summary.json", warnings)
+        if manifest is None:
+            store_progress()
+            return {
+                "kernel_status": kernel_status,
+                "run_status": run.status,
+                "message": (
+                    "Kernel completed but its output has no result_manifest.json or "
+                    "summary.json; nothing was imported"
+                ),
+            }
+
+        if str(manifest.get("status") or "").strip().lower() == "failed":
+            failure = manifest.get("failure")
+            message = (
+                failure.get("message")
+                if isinstance(failure, dict) and isinstance(failure.get("message"), str)
+                else "Kaggle kernel output reports a failed run"
+            )
+            run.error_json = json.dumps({"code": "KAGGLE_KERNEL_ERROR", "message": message})
+            store_progress()
+            return {
+                "kernel_status": kernel_status,
+                "run_status": run.status,
+                "message": message,
+            }
+
+        metrics = _import_metrics(manifest, warnings)
+        artifact_entries = _import_artifacts(manifest, output_dir, warnings)
+
+        existing_paths = {
+            row.relative_path
+            for row in session.query(Artifact).filter(Artifact.run_id == run_id).all()
+        }
+        imported_artifacts = 0
+        for entry in artifact_entries:
+            if entry["relative_path"] in existing_paths:
+                continue
+            existing_paths.add(entry["relative_path"])
+            session.add(Artifact(run_id=run_id, **entry))
+            imported_artifacts += 1
+
+        existing_metrics = {
+            row.name: row for row in session.query(Metric).filter(Metric.run_id == run_id).all()
+        }
+        for item in metrics:
+            row = existing_metrics.get(item["name"])
+            if row is None:
+                session.add(Metric(run_id=run_id, **item))
+            else:
+                row.value = item["value"]
+                row.unit = item["unit"]
+                row.split = item["split"]
+
+        run.status = "COMPLETED"
+        run.error_json = None
+        if run.finished_at is None:
+            run.finished_at = datetime.now(timezone.utc)
+        store_progress("completed")
+
+        measured = ", ".join(
+            f"{item['name']} {item['value']:g}" + (f" {item['unit']}" if item["unit"] else "")
+            for item in metrics
+        )
+        message = f"Kernel completed - imported {imported_artifacts} artifact(s)"
+        if measured:
+            message += f", {measured}"
+        return {
+            "kernel_status": kernel_status,
+            "run_status": run.status,
+            "message": message,
+            "metrics": metrics,
+            "artifacts_imported": imported_artifacts,
+            "warnings": warnings,
+        }
     finally:
         session.close()
 

@@ -280,6 +280,29 @@ export function retryRun(runId: string): Promise<Run> {
   return request<Run>(`/runs/${runId}/retry`, { method: "POST" });
 }
 
+export interface ReconcileMetric {
+  name: string;
+  value: number | null;
+  unit: string | null;
+  split: string | null;
+}
+
+export interface ReconcileRunResult {
+  kernel_status: string | null;
+  run_status: string;
+  message: string;
+  metrics?: ReconcileMetric[];
+  artifacts_imported?: number;
+  warnings?: string[];
+}
+
+/** Reconcile a run with its Kaggle kernel: check status and import completed output. */
+export function reconcileRun(runId: string): Promise<ReconcileRunResult> {
+  return request<ReconcileRunResult>(`/runs/${encodeURIComponent(runId)}/reconcile`, {
+    method: "POST",
+  });
+}
+
 export function getRunLogs(runId: string): Promise<RunLogs> {
   return request<RunLogs>(`/runs/${runId}/logs`);
 }
