@@ -102,12 +102,14 @@ class FakeKaggleApi:
         file_pattern: str | None = None,
         force: bool = False,
         quiet: bool = True,
+        page_size: int = 20,
     ):
         import re
 
         self.output_ref = kernel
         self.output_path = path
         self.output_pattern = file_pattern
+        self.output_page_size = page_size
         if self.delay:
             time.sleep(self.delay)
         downloaded = []

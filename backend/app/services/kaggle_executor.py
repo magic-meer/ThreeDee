@@ -354,6 +354,9 @@ class KaggleClient:
             file_pattern=file_pattern or KERNEL_OUTPUT_PATTERN,
             force=True,
             quiet=True,
+            # The output lists tens of thousands of files; the SDK default of
+            # 20 per page makes even the filtered listing take hours.
+            page_size=200,
             timeout=kaggle_transfer_timeout(),
         )
         return sorted(str(path) for path in target.rglob("*") if path.is_file())
