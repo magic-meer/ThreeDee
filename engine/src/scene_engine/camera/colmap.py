@@ -245,6 +245,27 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
     sift_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftExtraction.use_gpu", "0"]
     matching_gpu_args = [] if os.environ.get("DISPLAY") else ["--SiftMatching.use_gpu", "0"]
 
+    # Phone-video captures pan fast, so frames are motion-blurred and matches are weak
+    # (a 19-frame clip registered only 2/19 with COLMAP defaults). Denser features and a
+    # lower SIFT peak threshold recover detail from soft frames, guided matching raises
+    # inlier counts on repetitive motion, and the mapper tolerates wider baselines,
+    # refines the principal point, and requires 15 inliers before adding an image.
+    feature_quality_args = [
+        "--SiftExtraction.max_num_features",
+        "16384",
+        "--SiftExtraction.peak_threshold",
+        "0.004",
+    ]
+    matching_quality_args = ["--SiftMatching.guided_matching", "1"]
+    mapper_quality_args = [
+        "--Mapper.init_min_tri_angle",
+        "4",
+        "--Mapper.ba_refine_principal_point",
+        "1",
+        "--Mapper.abs_pose_min_num_inliers",
+        "15",
+    ]
+
     _run_colmap(
         [
             colmap,
@@ -258,6 +279,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
             "--ImageReader.single_camera",
             "1",
             *sift_gpu_args,
+            *feature_quality_args,
         ],
         "feature_extractor",
         log_target,
@@ -269,6 +291,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
             "--database_path",
             str(database_path),
             *matching_gpu_args,
+            *matching_quality_args,
         ],
         "exhaustive_matcher",
         log_target,
@@ -283,6 +306,7 @@ def run_colmap_sfm(images_dir: Path, output_dir: Path, min_registered_ratio: flo
             str(images_root),
             "--output_path",
             str(sparse_dir),
+            *mapper_quality_args,
         ],
         "mapper",
         log_target,

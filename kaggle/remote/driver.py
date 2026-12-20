@@ -28,6 +28,7 @@ import inspect
 import json
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -53,6 +54,11 @@ RECOMMENDED_COLMAP_IMAGES = 8
 # Dense sampling keeps consecutive frames overlapping for COLMAP; 2 fps left a
 # 6s phone clip with 5 frames and zero matches. The 300-frame cap still bounds it.
 VIDEO_FPS = 8
+# Fast phone pans leave motion-blurred frames that COLMAP cannot match; drop the
+# blurriest quarter after extraction, but never go below the recommended count.
+BLUR_DROP_RATIO = 0.25
+MIN_FRAMES_AFTER_BLUR = 8
+BLUR_MARKER = ".blur_filter.json"
 # Optional video knobs in config.json, validated as (minimum, maximum) when present.
 CONFIG_VIDEO_INT_RANGES = {"video_fps": (1, 30), "video_max_frames": (1, 1000)}
 CONFIG_METHODS = {"nerfacto", "splatfacto"}
@@ -313,6 +319,68 @@ def extract_video_frames(
     return len(frames)
 
 
+def frame_sharpness(path: Path) -> float | None:
+    """Variance of the Laplacian for one frame (higher is sharper); None when unreadable."""
+    try:
+        import cv2
+
+        gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        if gray is not None:
+            return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    except ImportError:
+        pass
+    try:
+        from PIL import Image, ImageFilter, ImageStat
+
+        with Image.open(path) as image:
+            edges = image.convert("L").filter(
+                ImageFilter.Kernel((3, 3), (0, 1, 0, 1, -4, 1, 0, 1, 0), scale=1)
+            )
+            return float(ImageStat.Stat(edges).var[0])
+    except (OSError, ValueError):
+        return None
+
+
+def drop_blurry_frames(frames: list[Path]) -> tuple[list[Path], dict[str, Any]]:
+    """Drop the blurriest frames, keeping at least MIN_FRAMES_AFTER_BLUR and the frame order."""
+    total = len(frames)
+    scores = {path: frame_sharpness(path) for path in frames}
+    measured = sorted((score, path) for path, score in scores.items() if score is not None)
+    planned = min(int(total * BLUR_DROP_RATIO), max(0, total - MIN_FRAMES_AFTER_BLUR))
+    dropped = {path for _, path in measured[:planned]}
+    kept = [path for path in frames if path not in dropped]
+    for path in dropped:
+        Path(path).unlink()
+    kept_scores = sorted(scores[path] for path in kept if scores[path] is not None)
+    summary: dict[str, Any] = {
+        "frames_dropped_blurry": len(dropped),
+        "sharpness_min_kept": min(kept_scores) if kept_scores else None,
+        "sharpness_median_kept": statistics.median(kept_scores) if kept_scores else None,
+    }
+    if dropped:
+        log(
+            f"blur filter: dropped {len(dropped)}/{total} frames, kept sharpness "
+            f"min={summary['sharpness_min_kept']} median={summary['sharpness_median_kept']}"
+        )
+    else:
+        log(f"blur filter: kept all {total} frames")
+    unmeasured = sum(1 for score in scores.values() if score is None)
+    if unmeasured:
+        log(f"blur filter: {unmeasured} frame(s) unreadable, kept without a score")
+    return kept, summary
+
+
+def _load_blur_summary(frames_dir: Path) -> dict[str, Any] | None:
+    marker = Path(frames_dir) / BLUR_MARKER
+    if not marker.is_file():
+        return None
+    try:
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def resolve_source_images(
     dataset_dir: Path, config: dict[str, Any], work_dir: Path
 ) -> tuple[list[Path], dict[str, Any] | None]:
@@ -330,17 +398,31 @@ def resolve_source_images(
         if frames_dir.is_dir()
         else []
     )
-    if frames:
-        extracted = len(frames)
+    blur_summary = _load_blur_summary(frames_dir) if frames else None
+    if frames and blur_summary is not None:
+        extracted = int(blur_summary["frames_extracted"])
     else:
-        extracted = extract_video_frames(videos[0], frames_dir, max_frames=max_frames, fps=fps)
-        frames = sorted(path for path in frames_dir.glob("f_*.jpg") if path.is_file())
-    log(f"video frames ready: {extracted} (fps {fps}, cap {max_frames}) from {videos[0].name}")
+        if frames:
+            extracted = len(frames)
+        else:
+            extracted = extract_video_frames(videos[0], frames_dir, max_frames=max_frames, fps=fps)
+            frames = sorted(path for path in frames_dir.glob("f_*.jpg") if path.is_file())
+        frames, blur_summary = drop_blurry_frames(frames)
+        blur_summary["frames_extracted"] = extracted
+        write_json_atomic(frames_dir / BLUR_MARKER, blur_summary)
+    log(
+        f"video frames ready: {len(frames)}/{extracted} kept "
+        f"(fps {fps}, cap {max_frames}) from {videos[0].name}"
+    )
     return frames, {
         "source_type": "video",
         "video": videos[0].name,
         "frames_extracted": extracted,
+        "frames_kept": len(frames),
         "max_frames": max_frames,
+        "frames_dropped_blurry": blur_summary["frames_dropped_blurry"],
+        "sharpness_min_kept": blur_summary["sharpness_min_kept"],
+        "sharpness_median_kept": blur_summary["sharpness_median_kept"],
     }
 
 

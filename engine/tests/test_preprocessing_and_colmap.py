@@ -349,6 +349,47 @@ def test_run_colmap_failure_includes_streamed_tail():
         )
 
 
+def _flag_value(command: list[str], flag: str) -> str:
+    return command[command.index(flag) + 1]
+
+
+def test_run_colmap_sfm_passes_video_quality_flags(tmp_path: Path, monkeypatch):
+    from scene_engine.camera import colmap as colmap_module
+
+    images = tmp_path / "images"
+    images.mkdir()
+    Image.new("RGB", (8, 8)).save(images / "a.png")
+    commands: list[list[str]] = []
+
+    def fake_run(command, stage, log_path=None):
+        commands.append(list(command))
+        if stage == "mapper":
+            model = tmp_path / "out" / "sparse" / "0"
+            model.mkdir(parents=True)
+            (model / "images.txt").write_text(
+                "1 1 0 0 0 0 0 0 a.png\n0.5 0.5 -1.0 1 1\n", encoding="utf-8"
+            )
+            (model / "points3D.txt").write_text("1 0 0 0 255 0 0 0.5\n", encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(colmap_module.shutil, "which", lambda name: "/usr/bin/colmap")
+    monkeypatch.setattr(colmap_module, "_run_colmap", fake_run)
+    monkeypatch.delenv("DISPLAY", raising=False)
+
+    summary = colmap_module.run_colmap_sfm(images, tmp_path / "out")
+
+    assert summary.registered_images == 1
+    stages = {command[1]: command for command in commands}
+    assert _flag_value(stages["feature_extractor"], "--SiftExtraction.max_num_features") == "16384"
+    assert _flag_value(stages["feature_extractor"], "--SiftExtraction.peak_threshold") == "0.004"
+    assert _flag_value(stages["feature_extractor"], "--SiftExtraction.use_gpu") == "0"
+    assert _flag_value(stages["exhaustive_matcher"], "--SiftMatching.guided_matching") == "1"
+    assert _flag_value(stages["exhaustive_matcher"], "--SiftMatching.use_gpu") == "0"
+    assert _flag_value(stages["mapper"], "--Mapper.init_min_tri_angle") == "4"
+    assert _flag_value(stages["mapper"], "--Mapper.ba_refine_principal_point") == "1"
+    assert _flag_value(stages["mapper"], "--Mapper.abs_pose_min_num_inliers") == "15"
+
+
 def test_model_dir_picks_largest_submodel(tmp_path: Path):
     from scene_engine.camera.colmap import _model_dir
 

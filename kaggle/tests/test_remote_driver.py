@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import statistics
 import subprocess
 import zipfile
 from pathlib import Path
@@ -212,7 +213,11 @@ def test_video_capture_extracts_frames_before_prepare(tmp_path: Path, monkeypatc
         "source_type": "video",
         "video": "clip.mp4",
         "frames_extracted": 3,
+        "frames_kept": 3,
         "max_frames": driver.MAX_VIDEO_FRAMES,
+        "frames_dropped_blurry": 0,
+        "sharpness_min_kept": None,
+        "sharpness_median_kept": None,
     }
 
     # The driver re-executes under the GPU venv: the second pass reuses the frames.
@@ -222,6 +227,67 @@ def test_video_capture_extracts_frames_before_prepare(tmp_path: Path, monkeypatc
     assert [call for call in calls if call[0] == "extract"] == [
         ("extract", "clip.mp4", driver.MAX_VIDEO_FRAMES)
     ]
+
+
+def _write_test_frame(path: Path, sharp: bool) -> None:
+    from PIL import Image, ImageFilter
+
+    if sharp:
+        image = Image.new("L", (64, 64))
+        pixels = image.load()
+        for y in range(64):
+            for x in range(64):
+                pixels[x, y] = 255 if (x // 2 + y // 2) % 2 else 0
+        image = image.filter(ImageFilter.SHARPEN)
+    else:
+        image = Image.new("L", (64, 64), 128)
+    image.convert("RGB").save(path, format="JPEG", quality=95)
+
+
+def test_blurriest_video_frames_are_dropped_and_summarized(tmp_path: Path, monkeypatch) -> None:
+    dataset = _video_dataset(tmp_path)
+    work = tmp_path / "work"
+    blurry = {f"f_{index:05d}.jpg" for index in range(1, 5)}
+
+    def fake_extract(video_path, output_dir, max_frames=driver.MAX_VIDEO_FRAMES, fps=driver.VIDEO_FPS):
+        output = Path(output_dir)
+        output.mkdir(parents=True, exist_ok=True)
+        for index in range(1, 13):
+            _write_test_frame(output / f"f_{index:05d}.jpg", sharp=index > 4)
+        return 12
+
+    monkeypatch.setattr(driver, "extract_video_frames", fake_extract)
+
+    config = driver.load_config(dataset)
+    frames, summary = driver.resolve_source_images(dataset, config, work)
+
+    assert summary["frames_extracted"] == 12
+    assert summary["frames_dropped_blurry"] == 3
+    assert summary["frames_kept"] == 9
+    kept = {path.name for path in frames}
+    assert {f"f_{index:05d}.jpg" for index in range(5, 13)} <= kept
+    assert len(kept & blurry) == 1
+    scores = [driver.frame_sharpness(path) for path in frames]
+    assert all(score is not None for score in scores)
+    assert summary["sharpness_min_kept"] == min(scores)
+    assert summary["sharpness_median_kept"] == statistics.median(scores)
+
+    # The driver re-executes under the GPU venv: the marker prevents a second drop.
+    again, again_summary = driver.resolve_source_images(dataset, config, work)
+    assert [path.name for path in again] == [path.name for path in frames]
+    assert again_summary == summary
+
+
+def test_blur_filter_keeps_at_least_eight_frames(tmp_path: Path) -> None:
+    frames = [tmp_path / f"f_{index:05d}.jpg" for index in range(1, 10)]
+    for path in frames:
+        _write_test_frame(path, sharp=True)
+
+    kept, summary = driver.drop_blurry_frames(frames)
+
+    assert len(kept) == driver.MIN_FRAMES_AFTER_BLUR
+    assert summary["frames_dropped_blurry"] == 1
+    assert kept == [path for path in frames if path.exists()]
 
 
 def test_extract_video_frames_builds_argv_and_applies_cap(tmp_path: Path, monkeypatch) -> None:
