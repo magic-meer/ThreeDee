@@ -344,6 +344,14 @@ def _jpeg_bytes() -> bytes:
     return buffer.getvalue()
 
 
+class _HardExit(Exception):
+    """Captures os._exit from main() so the cleanup stays testable in-process."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def _run_bundle_through_driver(
     tmp_path: Path, monkeypatch, *, image_count: int, stride: int, prepare_dataset=None
 ) -> tuple[int, Path]:
@@ -355,11 +363,21 @@ def _run_bundle_through_driver(
         **{f"images/frame_{index:04d}.jpg": jpeg for index in range(image_count)},
     }
     _write_zip(dataset / "bundle.zip", members)
-    output = tmp_path / "output"
     work = tmp_path / "work"
+    output = work / "output"
+    # The GPU venv the process would run from; cleanup must delete it.
+    venv_python = work / "ThreeDee" / ".venv-gpu" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_bytes(b"#!fake")
 
     monkeypatch.setenv(driver.REEXEC_ENV, "1")
+    monkeypatch.delenv(driver.KEEP_WORKING_DIR_ENV, raising=False)
     monkeypatch.setattr(driver, "in_gpu_venv", lambda venv_python: True)
+
+    def fake_exit(code: int) -> None:
+        raise _HardExit(int(code))
+
+    monkeypatch.setattr(driver.os, "_exit", fake_exit)
     runner = SimpleNamespace(
         SMOKE_STRIDE=8,
         build_hardware_info=lambda versions, gpus: {"gpus": gpus},
@@ -392,17 +410,18 @@ def _run_bundle_through_driver(
     )
     monkeypatch.setattr(driver, "ensure_point_cloud", lambda data_dir: None)
 
-    code = driver.main(
-        [
-            "--input-dir",
-            str(tmp_path / "input"),
-            "--output-dir",
-            str(output),
-            "--work-dir",
-            str(work),
-        ]
-    )
-    return code, output
+    with pytest.raises(_HardExit) as exited:
+        driver.main(
+            [
+                "--input-dir",
+                str(tmp_path / "input"),
+                "--output-dir",
+                str(output),
+                "--work-dir",
+                str(work),
+            ]
+        )
+    return exited.value.code, output
 
 
 def test_driver_fails_when_stride_leaves_too_few_images(tmp_path: Path, monkeypatch) -> None:
@@ -469,3 +488,34 @@ def test_driver_keeps_the_generic_code_for_other_failures(tmp_path: Path, monkey
 def test_colmap_guard_suggests_video_knobs_for_video_captures() -> None:
     with pytest.raises(driver.RemoteError, match="raise video_fps/video_max_frames"):
         driver.colmap_image_guard(2, 4, {**CONFIG, "source_type": "video"})
+
+
+def test_main_cleans_the_working_dir_keeping_only_output(tmp_path: Path, monkeypatch) -> None:
+    code, output = _run_bundle_through_driver(tmp_path, monkeypatch, image_count=12, stride=1)
+
+    assert code == 0
+    work = tmp_path / "work"
+    assert sorted(path.name for path in work.iterdir()) == ["output"]
+    assert (output / "summary.json").is_file()
+    assert (output / "result_manifest.json").is_file()
+    assert not (work / "ThreeDee").exists()
+    assert not (work / "data").exists()
+    assert not (work / "input").exists()
+
+
+def test_keep_working_dir_env_skips_cleanup(tmp_path: Path, monkeypatch) -> None:
+    work = tmp_path / "working"
+    output = work / "output"
+    output.mkdir(parents=True)
+    (output / "summary.json").write_text("{}", encoding="utf-8")
+    (work / "ThreeDee" / ".venv-gpu" / "bin").mkdir(parents=True)
+    (work / "ThreeDee" / ".venv-gpu" / "bin" / "python").write_bytes(b"venv")
+    (work / "data" / "scene").mkdir(parents=True)
+    (work / "data" / "scene" / "transforms.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setenv(driver.KEEP_WORKING_DIR_ENV, "1")
+
+    driver.cleanup_working_dir(work, output)
+
+    assert (work / "ThreeDee" / ".venv-gpu" / "bin" / "python").is_file()
+    assert (work / "data" / "scene" / "transforms.json").is_file()
+    assert (output / "summary.json").is_file()

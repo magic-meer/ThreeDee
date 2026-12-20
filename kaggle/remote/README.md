@@ -82,6 +82,8 @@ Example:
    (default 0).
 8. Copy logs, `eval_metrics.json`, the splat `.ply` (splatfacto), `summary.json`
    and `result_manifest.json` into `/kaggle/working/output/`.
+9. Delete everything else in the working directory (see below) and exit with
+   `os._exit(returncode)`.
 
 Progress is printed as `[remote] ...` lines with `flush=True`. The driver exits
 non-zero on failure and records the exact error in `summary.json`; unmeasured
@@ -105,6 +107,27 @@ Useful flags: `--input-dir`, `--output-dir`, `--work-dir`, `--repo-url`,
 (engine `ResultManifest` fields). Its `artifacts[].relative_path` entries point
 at files that actually exist in the bundle, which is what the app's
 `POST /api/v1/projects/{id}/runs/import` validates.
+
+## Working directory cleanup
+
+A pushed Kaggle kernel saves its whole working directory as output. Left alone
+that is the 7.8 GB GPU venv, the repo checkout, the extracted capture, prepared
+images/video frames, COLMAP data and training runs: tens of thousands of files
+whose download and listing time out even when filtering to a few files.
+
+So after the output bundle is written and fsynced, the driver deletes every
+entry in `--work-dir` except the output directory, in this order: `runs/`,
+`data/`, `input/` (the extracted `bundle.zip`), `ThreeDee/` (checkout including
+`.venv-gpu`) and then any other leftover entry. The output dir is never a
+deletion target; each deletion is guarded (an error is logged and skipped) and
+logs the bytes it freed. The saved kernel output is therefore just the bundle
+above.
+
+Because the process is running from the venv it just deleted, it finishes with
+`os._exit(returncode)` after flushing stdout/stderr: normal interpreter
+shutdown would run atexit handlers and module teardown against missing files.
+
+Set `THREEDEE_KEEP_WORKING_DIR=1` to skip the cleanup when debugging.
 
 ## How the app pushes it
 

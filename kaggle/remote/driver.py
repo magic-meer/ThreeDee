@@ -13,7 +13,9 @@ Input (mounted read-only): /kaggle/input/<dataset-slug>/ in either layout:
                   (optional, video only, video_fps 1..60, video_max_frames 1..1000,
                   defaults 8 and 300)}
 Output: /kaggle/working/output/ (result_manifest.json, summary.json,
-eval_metrics.json, splat.ply for splatfacto, logs/).
+eval_metrics.json, splat.ply for splatfacto, logs/). Everything else in the
+working directory is deleted before exit so the kernel's saved output stays
+small; THREEDEE_KEEP_WORKING_DIR=1 skips that cleanup.
 
 Progress lines start with "[remote]". Failures exit non-zero and are recorded
 with their exact error in summary.json; metrics are null when unmeasured.
@@ -44,6 +46,7 @@ REPO_URL = "https://github.com/magic-meer/ThreeDee.git"
 KAGGLE_INPUT = Path("/kaggle/input")
 KAGGLE_WORKING = Path("/kaggle/working")
 REEXEC_ENV = "THREEDEE_REMOTE_REEXEC"
+KEEP_WORKING_DIR_ENV = "THREEDEE_KEEP_WORKING_DIR"
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 SOURCE_TYPES = {"images", "video"}
@@ -897,6 +900,103 @@ def write_failure_outputs(
 
 
 # ---------------------------------------------------------------------------
+# Working directory cleanup / exit
+# ---------------------------------------------------------------------------
+def _tree_bytes(path: Path) -> int:
+    """Total size of the files under path (symlinks not followed); 0 when unreadable."""
+    total = 0
+    try:
+        if path.is_dir() and not path.is_symlink():
+            for root, _dirs, files in os.walk(path, onerror=lambda _exc: None):
+                for name in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, name))
+                    except OSError:
+                        pass
+        else:
+            total = os.path.getsize(path)
+    except OSError:
+        pass
+    return total
+
+
+def _fsync_dir(path: Path) -> None:
+    """Make the already-written output entries durable before the working dir is wiped."""
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def cleanup_working_dir(work_dir: Path, output_dir: Path) -> None:
+    """Delete everything in work_dir except the output directory.
+
+    A pushed Kaggle kernel saves its whole working directory as output, so the
+    GPU venv, the extracted dataset and the repo checkout would be downloaded
+    (tens of thousands of files) even though only the bundle matters. Each
+    deletion is guarded and reports what it freed; the output dir is never a
+    deletion target.
+    """
+    work = Path(work_dir)
+    output = Path(output_dir)
+    if os.environ.get(KEEP_WORKING_DIR_ENV) == "1":
+        log(f"cleanup skipped: {KEEP_WORKING_DIR_ENV}=1")
+        return
+    if not work.is_dir():
+        return
+    try:
+        relative = output.resolve().relative_to(work.resolve())
+        keep = relative.parts[0] if relative.parts else None
+    except (OSError, ValueError):
+        keep = None
+    if keep is None and output.resolve() == work.resolve():
+        log(f"cleanup skipped: output dir is the working dir ({work})")
+        return
+    _fsync_dir(output)
+    # Ordered deletions: run artifacts and data first, the repo checkout last
+    # because this process is running from the venv inside it.
+    targets = [work / name for name in ("runs", "data", "input", "ThreeDee")]
+    targets += [path for path in sorted(work.iterdir()) if path not in targets]
+    freed_total = 0
+    for path in targets:
+        if keep is not None and path.name == keep:
+            continue
+        if not path.exists() and not path.is_symlink():
+            continue
+        freed = _tree_bytes(path)
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError as exc:
+            log(f"cleanup: could not remove {path}: {exc}")
+            continue
+        freed_total += freed
+        log(f"cleanup: removed {path} ({freed} bytes)")
+    log(f"cleanup: freed {freed_total} bytes, kept {output}")
+
+
+def hard_exit(returncode: int) -> None:
+    """Flush stdio and exit immediately, skipping interpreter shutdown.
+
+    Cleanup deletes the GPU venv this process was started from, so atexit
+    handlers, module teardown and garbage collection would run against missing
+    files; os._exit skips all of it. Output files are already closed and
+    fsynced when this runs.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(returncode)
+
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
@@ -1055,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
             video=video_summary,
         )
         log(f"done: status={entry['status']} (results in {output_dir})")
-        return 0 if entry["status"] == "completed" else 1
+        returncode = 0 if entry["status"] == "completed" else 1
     except Exception as exc:
         message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         code, hint = classify_failure(exc)
@@ -1070,7 +1170,13 @@ def main(argv: list[str] | None = None) -> int:
             started_at=started_at,
             duration_seconds=round(time.monotonic() - started, 3),
         )
-        return 1
+        returncode = 1
+    try:
+        cleanup_working_dir(work_dir, output_dir)
+    except Exception as exc:  # cleanup must never block the hard exit
+        log(f"cleanup failed: {type(exc).__name__}: {exc}")
+    hard_exit(returncode)
+    raise AssertionError("unreachable: hard_exit does not return")
 
 
 if __name__ == "__main__":
