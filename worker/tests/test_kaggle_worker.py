@@ -12,6 +12,7 @@ import pytest
 
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
+from backend.app.services.kaggle_executor import KaggleTimeoutError
 from worker.executor import JobExecutor
 from worker.kaggle_runner import KaggleRunError, build_bundle, dataset_slug, kaggle_config, run_slug
 from worker.main import Worker
@@ -621,6 +622,35 @@ def test_transient_kaggle_error_classification():
     response.status_code = 404
     assert _transient_kaggle_error(requests.exceptions.HTTPError(response=response)) is None
     assert _transient_kaggle_error(ValueError("bad config")) is None
+
+
+def test_kaggle_timeout_is_classified_transient():
+    from worker.main import _transient_kaggle_error
+
+    # KaggleTimeoutError subclasses TimeoutError; no requests needed to classify it.
+    assert _transient_kaggle_error(KaggleTimeoutError("kernels_status exceeded the 120s timeout")) == "timeout"
+
+
+def test_kaggle_timeout_requeues_instead_of_failing(db_url, kaggle_env, tmp_path):
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FlakyKaggleClient(
+        1, KaggleTimeoutError("dataset_create_version exceeded the 1800s timeout")
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    # Re-queued like any network blip: the hung call is bounded, not fatal.
+    assert worker.run_once() is False
+
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "QUEUED"
+    assert stored["worker_id"] is None
+    error = json.loads(stored["error_json"])
+    assert error["code"] == "KAGGLE_NETWORK_RETRY"
+    assert error["retryable"] is True
+    assert "timeout" in error["message"]
+    assert json.loads(stored["progress_json"])["kaggle_attempt"] == 1
+    assert fake.ensure_calls == 1
 
 
 def test_kaggle_network_error_requeues_instead_of_failing(db_url, kaggle_env, tmp_path):

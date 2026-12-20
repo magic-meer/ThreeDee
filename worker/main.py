@@ -205,6 +205,9 @@ def _transient_kaggle_error(exc: BaseException) -> str | None:
     ``requests`` is imported lazily: the worker still runs without it, it just
     cannot classify any exception as transient.
     """
+    if isinstance(exc, TimeoutError):
+        # KaggleTimeoutError: our own bound, since the SDK has no timeout.
+        return "timeout"
     try:
         import requests
     except ImportError:

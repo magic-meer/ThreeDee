@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,8 @@ KAGGLE_ENV = (
     "KAGGLE_KEY",
     "KAGGLE_EXECUTION_ENABLED",
     "KAGGLE_KERNEL_SLUG_PREFIX",
+    "KAGGLE_API_TIMEOUT_SECONDS",
+    "KAGGLE_TRANSFER_TIMEOUT_SECONDS",
 )
 
 
@@ -53,6 +56,8 @@ class FakeKaggleApi:
         self.version_error: Exception | None = None
         self.quota_calls = 0
         self.quota_error: Exception | None = None
+        # Simulates a hung Kaggle SDK call: sleeps this long inside every call.
+        self.delay = 0.0
         self.quota_response = SimpleNamespace(
             quota_refresh_time=None,
             gpu_quota=SimpleNamespace(
@@ -64,6 +69,8 @@ class FakeKaggleApi:
 
     def quota_view(self) -> SimpleNamespace:
         self.quota_calls += 1
+        if self.delay:
+            time.sleep(self.delay)
         if self.quota_error is not None:
             raise self.quota_error
         return self.quota_response
@@ -84,6 +91,8 @@ class FakeKaggleApi:
 
     def kernels_status(self, kernel: str) -> SimpleNamespace:
         self.status_ref = kernel
+        if self.delay:
+            time.sleep(self.delay)
         return self.status_response
 
     def kernels_output(
@@ -99,6 +108,8 @@ class FakeKaggleApi:
         self.output_ref = kernel
         self.output_path = path
         self.output_pattern = file_pattern
+        if self.delay:
+            time.sleep(self.delay)
         downloaded = []
         for relative, content in self.output_files.items():
             if file_pattern and not re.search(file_pattern, relative):
@@ -297,6 +308,66 @@ def test_download_kernel_output_copies_only_result_files(tmp_path):
     assert not (dest / ".venv-gpu").exists()
 
 
+def test_timeout_defaults():
+    assert kaggle.kaggle_api_timeout() == 120.0
+    assert kaggle.kaggle_transfer_timeout() == 1800.0
+
+
+def test_timeout_env_overrides(monkeypatch):
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "5")
+    monkeypatch.setenv("KAGGLE_TRANSFER_TIMEOUT_SECONDS", "60")
+
+    assert kaggle.kaggle_api_timeout() == 5.0
+    assert kaggle.kaggle_transfer_timeout() == 60.0
+
+
+def test_invalid_timeout_falls_back_to_default(monkeypatch):
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "soon")
+    monkeypatch.setenv("KAGGLE_TRANSFER_TIMEOUT_SECONDS", "0")
+
+    assert kaggle.kaggle_api_timeout() == 120.0
+    assert kaggle.kaggle_transfer_timeout() == 1800.0
+
+
+def test_fast_call_returns_normally_under_timeout(monkeypatch):
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "5")
+    fake = FakeKaggleApi()
+
+    assert KaggleClient(api=fake).get_kernel_status("alice/kernel") == {
+        "status": "QUEUED",
+        "failure": None,
+    }
+
+
+def test_status_call_that_hangs_raises_timeout(monkeypatch):
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "0.02")
+    fake = FakeKaggleApi()
+    fake.delay = 0.5
+
+    with pytest.raises(kaggle.KaggleTimeoutError):
+        KaggleClient(api=fake).get_kernel_status("alice/kernel")
+
+
+def test_download_uses_transfer_timeout(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAGGLE_TRANSFER_TIMEOUT_SECONDS", "0.02")
+    fake = FakeKaggleApi()
+    fake.delay = 0.5
+
+    with pytest.raises(kaggle.KaggleTimeoutError):
+        KaggleClient(api=fake).download_kernel_output("alice/kernel", tmp_path / "output")
+
+
+def test_transfer_ignores_the_quick_call_timeout(tmp_path, monkeypatch):
+    # Uploads and downloads are long: the quick-call bound must not cut them off.
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "0.01")
+    fake = FakeKaggleApi()
+    fake.delay = 0.05
+
+    files = KaggleClient(api=fake).download_kernel_output("alice/kernel", tmp_path / "output")
+
+    assert files  # the 1800s transfer default applied, not the 0.01s API bound
+
+
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{tmp_path / 'kaggle_test.db'}")
@@ -435,3 +506,19 @@ def test_endpoint_does_not_cache_failures(client, monkeypatch):
     fake.quota_error = None
     assert client.get("/api/v1/system/kaggle").json()["verified"] is True
     assert fake.quota_calls == 2
+
+
+def test_endpoint_returns_timeout_error_instead_of_hanging(client, monkeypatch):
+    configure_kaggle(monkeypatch)
+    monkeypatch.setenv("KAGGLE_API_TIMEOUT_SECONDS", "0.02")
+    fake = FakeKaggleApi()
+    fake.delay = 0.5
+    use_fake_kaggle(monkeypatch, fake)
+
+    body = client.get("/api/v1/system/kaggle").json()
+
+    # Bounded, honest failure: verified=false with a short error, never a hang.
+    assert body["verified"] is False
+    assert body["gpu_quota"] is None
+    assert body["can_dispatch"] is False
+    assert "timeout" in (body["verification_error"] or "").lower()

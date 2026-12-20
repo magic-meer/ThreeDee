@@ -14,9 +14,10 @@ import json
 import os
 import re
 import tempfile
+import threading
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 KAGGLE_USERNAME_ENV = "KAGGLE_USERNAME"
 KAGGLE_API_TOKEN_ENV = "KAGGLE_API_TOKEN"
@@ -28,6 +29,11 @@ DATASET_METADATA_FILE = "dataset-metadata.json"
 KERNEL_METADATA_FILE = "kernel-metadata.json"
 # Only these kernel output files matter; the rest is the kernel's working dir.
 KERNEL_OUTPUT_PATTERN = r"(summary\.json|result_manifest\.json|eval_metrics\.json|.*\.ply|.*\.log)$"
+# The Kaggle SDK's requests calls have no timeout; these bound them.
+KAGGLE_API_TIMEOUT_ENV = "KAGGLE_API_TIMEOUT_SECONDS"
+KAGGLE_TRANSFER_TIMEOUT_ENV = "KAGGLE_TRANSFER_TIMEOUT_SECONDS"
+DEFAULT_API_TIMEOUT_SECONDS = 120.0
+DEFAULT_TRANSFER_TIMEOUT_SECONDS = 1800.0
 
 _SLUG_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -56,6 +62,10 @@ class KaggleConfigError(RuntimeError):
     """Kaggle is not configured, or a path/metadata input is invalid."""
 
 
+class KaggleTimeoutError(TimeoutError):
+    """A Kaggle SDK call did not finish within its time budget."""
+
+
 def _env(name: str) -> str:
     return os.environ.get(name, "").strip()
 
@@ -71,6 +81,27 @@ def kaggle_kernel_slug_prefix() -> str:
 def kaggle_execution_enabled() -> bool:
     """Opt-in flag; anything that is not a known truthy value stays disabled."""
     return _env(KAGGLE_EXECUTION_ENABLED_ENV).lower() in _TRUTHY
+
+
+def _positive_seconds_env(name: str, default: float) -> float:
+    raw = _env(name)
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def kaggle_api_timeout() -> float:
+    """Bound for quick calls (status, push, auth, quota); seconds."""
+    return _positive_seconds_env(KAGGLE_API_TIMEOUT_ENV, DEFAULT_API_TIMEOUT_SECONDS)
+
+
+def kaggle_transfer_timeout() -> float:
+    """Bound for dataset uploads and kernel output downloads; seconds."""
+    return _positive_seconds_env(KAGGLE_TRANSFER_TIMEOUT_ENV, DEFAULT_TRANSFER_TIMEOUT_SECONDS)
 
 
 def kaggle_configured() -> tuple[bool, list[str]]:
@@ -121,6 +152,32 @@ def _short_error(exc: BaseException) -> str:
     return f"{detail}: {message}" if message else detail
 
 
+def _call_with_timeout(func: Callable[..., Any], *args: Any, timeout: float, **kwargs: Any) -> Any:
+    """Run ``func`` in a daemon thread and give up after ``timeout`` seconds.
+
+    A blocked thread cannot be interrupted from outside: on timeout it is
+    abandoned - daemon, so it never keeps the process alive - and whatever it
+    eventually returns is discarded. Callers must not hold a lock across this.
+    """
+    outcome: dict[str, Any] = {}
+
+    def call() -> None:
+        try:
+            outcome["value"] = func(*args, **kwargs)
+        except BaseException as exc:  # re-raised on the caller's thread
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=call, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        name = getattr(func, "__name__", type(func).__name__)
+        raise KaggleTimeoutError(f"{name} exceeded the {timeout:g}s timeout")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("value")
+
+
 def _seconds(value: Any) -> int | None:
     """Whole seconds from a timedelta (or a plain number); None when absent."""
     if isinstance(value, timedelta):
@@ -147,14 +204,17 @@ class KaggleClient:
                     "The kaggle package is not installed; install it to drive Kaggle"
                 ) from exc
             api = KaggleApi()
-            api.authenticate()
+            # Token introspection is a network call too: bound it like the rest.
+            _call_with_timeout(api.authenticate, timeout=kaggle_api_timeout())
             self._api = api
         return self._api
 
     def _quota_response(self) -> Any:
         """The weekly accelerator quota; memoized so verify+quota share one call."""
         if not self._quota_loaded:
-            self._quota = self._client().quota_view()
+            self._quota = _call_with_timeout(
+                self._client().quota_view, timeout=kaggle_api_timeout()
+            )
             self._quota_loaded = True
         return self._quota
 
@@ -202,12 +262,22 @@ class KaggleClient:
         )
         api = self._client()
         try:
-            api.dataset_create_version(folder=str(folder), version_notes="threedee remote")
+            _call_with_timeout(
+                api.dataset_create_version,
+                folder=str(folder),
+                version_notes="threedee remote",
+                timeout=kaggle_transfer_timeout(),
+            )
         except Exception as first:
             # First upload: the dataset does not exist on Kaggle yet. If the
             # create also fails, that error surfaces instead of being hidden.
             try:
-                api.dataset_create_new(folder=str(folder), public=False)
+                _call_with_timeout(
+                    api.dataset_create_new,
+                    folder=str(folder),
+                    public=False,
+                    timeout=kaggle_transfer_timeout(),
+                )
             except Exception as second:
                 if _is_unauthorized(second) or _is_unauthorized(first):
                     raise KaggleConfigError(
@@ -226,7 +296,9 @@ class KaggleClient:
         """
         if not isinstance(dataset_ref, str) or not dataset_ref.strip():
             raise KaggleConfigError("A dataset reference is required")
-        status = self._client().dataset_status(dataset_ref.strip())
+        status = _call_with_timeout(
+            self._client().dataset_status, dataset_ref.strip(), timeout=kaggle_api_timeout()
+        )
         return str(status or "").strip().lower()
 
     def push_kernel(self, kernel_dir: str | Path) -> str:
@@ -247,14 +319,18 @@ class KaggleClient:
         meta["enable_gpu"] = True
         meta["enable_internet"] = True
         _write_json_atomic(meta_path, meta)
-        self._client().kernels_push(str(folder))
+        _call_with_timeout(
+            self._client().kernels_push, str(folder), timeout=kaggle_api_timeout()
+        )
         return kernel_ref.strip()
 
     def get_kernel_status(self, kernel_ref: str) -> dict[str, str | None]:
         """Normalized status plus Kaggle's failure message, when it has one."""
         if not isinstance(kernel_ref, str) or not kernel_ref.strip():
             raise KaggleConfigError("A kernel reference is required")
-        response = self._client().kernels_status(kernel_ref)
+        response = _call_with_timeout(
+            self._client().kernels_status, kernel_ref, timeout=kaggle_api_timeout()
+        )
         failure = getattr(response, "failure_message", None)
         return {
             "status": _kernel_status_name(getattr(response, "status", response)),
@@ -271,11 +347,13 @@ class KaggleClient:
         target.mkdir(parents=True, exist_ok=True)
         # Kaggle saves the whole kernel working dir (venv, data) as output; pull
         # only the result files so the download stays small and fast.
-        self._client().kernels_output(
+        _call_with_timeout(
+            self._client().kernels_output,
             kernel_ref,
             str(target),
             file_pattern=file_pattern or KERNEL_OUTPUT_PATTERN,
             force=True,
             quiet=True,
+            timeout=kaggle_transfer_timeout(),
         )
         return sorted(str(path) for path in target.rglob("*") if path.is_file())
