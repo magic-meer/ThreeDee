@@ -350,7 +350,10 @@ class Worker:
         Never writes a percentage: the engine does not expose step counts.
         Returns False when this worker no longer owns the run.
         """
-        progress: dict[str, Any] = {"stage": stage}
+        # Carry earlier fields forward: the final report must keep the kernel ref
+        # (the artifacts listing derives fetchable from it) and last-known facts.
+        progress: dict[str, Any] = dict(self._last_progress or {})
+        progress["stage"] = stage
         if started is not None:
             progress["elapsed_seconds"] = round(time.monotonic() - started, 1)
         progress.update(extra)
@@ -533,6 +536,7 @@ class Worker:
             kaggle_configured,
             kaggle_kernel_slug_prefix,
             kaggle_username,
+            kernel_output_pattern,
         )
 
         output_dir = Path(run["output_path"])
@@ -690,6 +694,8 @@ class Worker:
             kernel_error = status.get("status") == "ERROR"
             if not kernel_error:
                 self._report(run, "downloading", started, kernel=kernel_ref)
+            # Metadata only by default: the PLY is fetched on demand from the UI.
+            output_pattern = kernel_output_pattern()
             attempts = _kaggle_download_attempts()
             files: list[str] = []
             download_error: BaseException | None = None
@@ -717,6 +723,7 @@ class Worker:
                         client.download_kernel_output,
                         kernel_ref,
                         download_dir,
+                        file_pattern=output_pattern,
                         # Retries reuse what already arrived: the SDK skips files
                         # that are on disk with their full size.
                         force=attempt == 1,
@@ -755,8 +762,10 @@ class Worker:
                         "kernel": kernel_ref,
                         "download_attempts": attempts,
                         "hint": (
-                            "The kernel finished on Kaggle; its output can still be "
-                            "re-imported later with Check Kaggle (reconcile)."
+                            "The kernel finished on Kaggle; its metadata can be "
+                            "re-imported later with Check Kaggle (reconcile), and the "
+                            "artifacts you need (e.g. the PLY) can be fetched from the "
+                            "run's artifacts list in the UI."
                         ),
                     },
                 )

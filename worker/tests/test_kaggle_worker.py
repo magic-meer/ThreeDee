@@ -10,12 +10,24 @@ from http.client import IncompleteRead
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.db.session import get_session, init_db
-from backend.app.services.kaggle_executor import KaggleTimeoutError
+from backend.app.main import app
+from backend.app.services.kaggle_executor import (
+    KERNEL_OUTPUT_METADATA_PATTERN,
+    KERNEL_OUTPUT_PATTERN,
+    KaggleTimeoutError,
+)
 from worker.executor import JobExecutor
-from worker.kaggle_runner import KaggleRunError, build_bundle, dataset_slug, kaggle_config, run_slug
+from worker.kaggle_runner import (
+    KaggleRunError,
+    build_bundle,
+    dataset_slug,
+    kaggle_config,
+    run_slug,
+)
 from worker.main import Worker
 from worker.queue import JobQueue
 
@@ -89,6 +101,7 @@ class FakeKaggleClient:
         self.kernel_metadata: dict | None = None
         self.download_dir: Path | None = None
         self.download_forces: list[bool] = []
+        self.download_patterns: list[str | None] = []
 
     def ensure_dataset(self, slug: str, files_dir) -> str:
         folder = Path(files_dir)
@@ -126,12 +139,17 @@ class FakeKaggleClient:
             self.on_status(index)
         return {"status": status, "failure": self.failure if status == "ERROR" else None}
 
-    def download_kernel_output(self, kernel_ref: str, dest_dir, force: bool = True):
+    def download_kernel_output(
+        self, kernel_ref: str, dest_dir, file_pattern: str | None = None, force: bool = True
+    ):
         self.download_forces.append(force)
+        self.download_patterns.append(file_pattern)
         target = Path(dest_dir)
         target.mkdir(parents=True, exist_ok=True)
         self.download_dir = target
         for relative, content in self.output_files.items():
+            if file_pattern and not re.search(file_pattern, relative):
+                continue
             path = target / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
@@ -213,7 +231,8 @@ def _set_status(run_id: str, status: str) -> None:
         session.close()
 
 
-def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
+def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path, monkeypatch):
+    monkeypatch.setenv("STORAGE_ROOT", str(tmp_path))
     dataset_dir = _capture_dir(tmp_path)
     queue = JobQueue("worker-kaggle")
     run = _enqueue(
@@ -257,11 +276,14 @@ def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
     # Polled RUNNING then COMPLETE.
     assert fake.status_calls == ["RUNNING", "COMPLETE"]
 
+    # Only the small metadata is downloaded; the heavy PLY stays on Kaggle.
+    assert fake.download_patterns == [KERNEL_OUTPUT_METADATA_PATTERN]
     output_dir = Path(stored["output_path"])
-    assert (output_dir / "splat.ply").read_bytes() == PLY_BYTES
+    assert not (output_dir / "splat.ply").exists()
     assert (output_dir / "logs" / "train.log").read_text(encoding="utf-8") == "step 1\n"
     manifest = json.loads(Path(stored["result_manifest_path"]).read_text(encoding="utf-8"))
     assert manifest["status"] == "completed"
+    assert [item["relative_path"] for item in manifest["artifacts"]] == ["splat.ply"]
 
     session = get_session()
     try:
@@ -274,10 +296,49 @@ def test_kaggle_run_completes_end_to_end(db_url, kaggle_env, tmp_path):
         session.close()
     # Only measured metrics become rows; the null ssim stays in the manifest.
     assert metrics == {"psnr": 19.32}
-    assert artifacts == {"splat.ply": len(PLY_BYTES)}
+    # Nothing heavy was on disk, so no Artifact row: the manifest lists it instead.
+    assert artifacts == {}
 
+    # The kernel ref survives completion (the final progress report keeps it),
+    # so the UI lists the PLY as cached: false, fetchable: true.
     progress = json.loads(stored["progress_json"])
+    assert progress["kernel"] == fake.kernel_metadata["id"]
     assert progress["metrics"]["psnr"]["value"] == 19.32
+    # No context manager: the app's startup init_db() must not replace the
+    # test database wired by the db_url fixture.
+    client = TestClient(app)
+    try:
+        listed = client.get(f"/api/v1/runs/{run['id']}/artifacts").json()["artifacts"]
+    finally:
+        client.close()
+    assert len(listed) == 1
+    assert listed[0]["relative_path"] == "splat.ply"
+    assert listed[0]["cached"] is False
+    assert listed[0]["fetchable"] is True
+
+
+def test_kaggle_download_all_artifacts_env_restores_full_pattern(
+    db_url, kaggle_env, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("KAGGLE_DOWNLOAD_ALL_ARTIFACTS", "true")
+    queue = JobQueue("worker-kaggle")
+    run = _enqueue(queue, tmp_path, _capture_dir(tmp_path), {"execution_target": "kaggle"})
+    fake = FakeKaggleClient(
+        statuses=["COMPLETE"],
+        output_files={
+            "result_manifest.json": json.dumps(_manifest()),
+            "splat.ply": PLY_BYTES,
+        },
+    )
+    worker = Worker(queue, JobExecutor(), poll_interval=0.01, kaggle_client=fake)
+
+    assert worker.run_once() is True
+
+    assert fake.download_patterns == [KERNEL_OUTPUT_PATTERN]
+    stored = queue.get_run(run["id"])
+    assert stored["status"] == "COMPLETED", stored.get("error_json")
+    # Opted in: the PLY comes down with the rest of the output.
+    assert (Path(stored["output_path"]) / "splat.ply").read_bytes() == PLY_BYTES
 
 
 def test_kaggle_progress_reports_real_stages_in_order(db_url, kaggle_env, tmp_path):
@@ -832,12 +893,16 @@ class FlakyDownloadKaggleClient(FakeKaggleClient):
         self.error = error
         self.download_calls = 0
 
-    def download_kernel_output(self, kernel_ref: str, dest_dir, force: bool = True):
+    def download_kernel_output(
+        self, kernel_ref: str, dest_dir, file_pattern: str | None = None, force: bool = True
+    ):
         self.download_calls += 1
         if self.download_calls <= self.failures:
             self.download_forces.append(force)
             raise self.error
-        return super().download_kernel_output(kernel_ref, dest_dir, force=force)
+        return super().download_kernel_output(
+            kernel_ref, dest_dir, file_pattern=file_pattern, force=force
+        )
 
 
 def test_broken_download_retries_in_place_and_completes(db_url, kaggle_env, tmp_path, monkeypatch):

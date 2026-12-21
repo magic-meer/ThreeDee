@@ -24,10 +24,10 @@ from backend.app.api.serialization import iso_utc
 from backend.app.db.session import get_session
 from backend.app.db.models import Artifact, Dataset, Metric, Project, Run
 from backend.app.services.kaggle_executor import (
-    KERNEL_OUTPUT_PATTERN,
     KaggleClient,
     _short_error,
     kaggle_configured,
+    kernel_output_pattern,
 )
 
 router = APIRouter(tags=["runs"])
@@ -921,8 +921,10 @@ def fetch_artifact(run_id: str, artifact_name: str) -> dict:
                 detail="Run has no Kaggle kernel reference; the artifact cannot be fetched",
             )
         try:
+            # Exactly this file, independent of the metadata-only default: the
+            # full relative path is the pattern and the end is anchored.
             KaggleClient().download_kernel_output(
-                kernel_ref, output_dir, file_pattern=re.escape(artifact_name)
+                kernel_ref, output_dir, file_pattern=rf"{re.escape(artifact_name)}$"
             )
         except Exception as exc:
             raise HTTPException(
@@ -1033,7 +1035,7 @@ def reconcile_run(run_id: str) -> dict:
         output_dir = _run_output_dir(run)
         try:
             client.download_kernel_output(
-                kernel_ref, output_dir, file_pattern=KERNEL_OUTPUT_PATTERN
+                kernel_ref, output_dir, file_pattern=kernel_output_pattern()
             )
         except Exception as exc:
             raise HTTPException(

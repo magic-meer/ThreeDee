@@ -108,6 +108,11 @@ Useful flags: `--input-dir`, `--output-dir`, `--work-dir`, `--repo-url`,
 at files that actually exist in the bundle, which is what the app's
 `POST /api/v1/projects/{id}/runs/import` validates.
 
+The worker downloads only the metadata files by default. The manifest still
+lists every artifact: ones not on disk appear in the app as
+`cached: false, fetchable: true` and are pulled one at a time when the user
+fetches them from the run's artifacts list.
+
 ## Working directory cleanup
 
 A pushed Kaggle kernel saves its whole working directory as output. Left alone
@@ -145,8 +150,14 @@ environment; the driver never sees the credentials):
    calls `kernels_push`.
 4. `get_kernel_status(kernel_ref)` is polled until the kernel is `COMPLETE`
    (or `ERROR`, with Kaggle's failure message recorded).
-5. `download_kernel_output(kernel_ref, dest_dir)` fetches the bundle, which the
-   app then imports with `POST /api/v1/projects/{id}/runs/import` and
+5. `download_kernel_output(kernel_ref, dest_dir)` fetches only the small
+   metadata by default (`KERNEL_OUTPUT_METADATA_PATTERN`: `result_manifest.json`,
+   `summary.json`, `eval_metrics.json`, logs). The heavy artifacts - the
+   Gaussian `.ply` above all - stay on Kaggle and are fetched on demand from the
+   run's artifacts list in the UI (`POST /api/v1/runs/{id}/artifacts/{name}/fetch`).
+   Set `KAGGLE_DOWNLOAD_ALL_ARTIFACTS=true` to download everything up front.
+   The downloaded metadata is what the app imports into the run; external
+   bundles still go through `POST /api/v1/projects/{id}/runs/import` with
    `{"source_dir": "<bundle-name>"}` (the bundle must live under the backend's
    `<STORAGE_ROOT>/imports`). Only files the manifest references are copied and
    only measured metrics are stored.

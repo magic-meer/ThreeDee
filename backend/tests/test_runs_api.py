@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -744,6 +745,8 @@ class FakeKaggleClient:
             raise type(self).error
         target = Path(dest_dir)
         for relative, data in type(self).files.items():
+            if file_pattern and not re.search(file_pattern, relative):
+                continue
             path = target / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -832,7 +835,12 @@ def test_remote_artifact_without_kernel_is_not_fetchable(client, storage):
 
 def test_fetch_artifact_downloads_from_kernel(client, storage, fake_kaggle):
     output = _seed_remote_run(storage)
-    fake_kaggle.files = {"exports/scene.ply": b"ply-bytes"}
+    # Other kernel output exists remotely: the fetch must pull only the PLY.
+    fake_kaggle.files = {
+        "exports/scene.ply": b"ply-bytes",
+        "exports/scene.ply.tmp": b"partial",
+        "result_manifest.json": b"{}",
+    }
 
     response = client.post("/api/v1/runs/run-1/artifacts/exports/scene.ply/fetch")
 
@@ -843,11 +851,16 @@ def test_fetch_artifact_downloads_from_kernel(client, storage, fake_kaggle):
         "size_bytes": len(b"ply-bytes"),
     }
     assert (output / "exports" / "scene.ply").read_bytes() == b"ply-bytes"
+    assert not (output / "exports" / "scene.ply.tmp").exists()
+    # The local manifest was not overwritten by the remote one.
+    assert json.loads((output / "result_manifest.json").read_text())["artifacts"][0][
+        "relative_path"
+    ] == "exports/scene.ply"
     assert fake_kaggle.calls == [
         {
             "kernel_ref": "alice/threedee-remote-run-1",
             "dest_dir": str(output),
-            "file_pattern": r"exports/scene\.ply",
+            "file_pattern": r"exports/scene\.ply$",
         }
     ]
     listed = client.get("/api/v1/runs/run-1/artifacts").json()["artifacts"][0]
@@ -1028,10 +1041,10 @@ def test_reconcile_kernel_error_records_error_without_metrics(
     assert fake_kaggle.calls == []
 
 
-def test_reconcile_complete_imports_output_and_is_idempotent(
+def test_reconcile_imports_metadata_and_keeps_heavy_artifacts_remote(
     client, storage, fake_kaggle, kaggle_env
 ):
-    from backend.app.services.kaggle_executor import KERNEL_OUTPUT_PATTERN
+    from backend.app.services.kaggle_executor import KERNEL_OUTPUT_METADATA_PATTERN
 
     _seed_remote_run(
         storage, status="FAILED", error={"code": "NETWORK", "message": "network outage"}
@@ -1048,18 +1061,37 @@ def test_reconcile_complete_imports_output_and_is_idempotent(
     body = response.json()
     assert body["kernel_status"] == "COMPLETE"
     assert body["run_status"] == "COMPLETED"
-    assert body["artifacts_imported"] == 2
+    # The heavy artifacts were not downloaded, so no Artifact row was imported.
+    assert body["artifacts_imported"] == 0
     assert [metric["name"] for metric in body["metrics"]] == ["psnr"]
     assert "psnr 21.4 dB" in body["message"]
     assert fake_kaggle.status_calls == ["alice/threedee-remote-run-1"]
-    assert fake_kaggle.calls[0]["file_pattern"] == KERNEL_OUTPUT_PATTERN
+    assert fake_kaggle.calls[0]["file_pattern"] == KERNEL_OUTPUT_METADATA_PATTERN
     detail = client.get("/api/v1/runs/run-1").json()
     assert detail["status"] == "COMPLETED"
     assert detail["error"] is None
     assert detail["progress"]["kernel_status"] == "COMPLETE"
+    assert detail["progress"]["kernel"] == "alice/threedee-remote-run-1"
     metrics, artifacts = _rows()
     assert metrics == {"psnr": 21.4}
-    assert sorted(artifacts) == ["renders/frame.png", "splat.ply"]
+    assert artifacts == []
+
+    # The UI lists the heavy artifacts as remote but fetchable.
+    listed = {
+        item["relative_path"]: item
+        for item in client.get("/api/v1/runs/run-1/artifacts").json()["artifacts"]
+    }
+    assert listed["splat.ply"]["cached"] is False
+    assert listed["splat.ply"]["fetchable"] is True
+    assert listed["renders/frame.png"]["fetchable"] is True
+
+    # Fetching pulls exactly that one file.
+    fetched = client.post("/api/v1/runs/run-1/artifacts/splat.ply/fetch")
+    assert fetched.status_code == 200
+    assert fake_kaggle.calls[-1]["file_pattern"] == r"splat\.ply$"
+    output = storage / "runs" / "run-1"
+    assert (output / "splat.ply").read_bytes() == b"ply-bytes"
+    assert not (output / "renders" / "frame.png").exists()
 
     again = client.post("/api/v1/runs/run-1/reconcile")
 
@@ -1068,6 +1100,28 @@ def test_reconcile_complete_imports_output_and_is_idempotent(
     # No second Kaggle call and no duplicated rows.
     assert fake_kaggle.status_calls == ["alice/threedee-remote-run-1"]
     assert _rows() == ({"psnr": 21.4}, artifacts)
+
+
+def test_reconcile_download_all_artifacts_env_uses_full_pattern(
+    client, storage, fake_kaggle, kaggle_env, monkeypatch
+):
+    from backend.app.services.kaggle_executor import KERNEL_OUTPUT_PATTERN
+
+    monkeypatch.setenv("KAGGLE_DOWNLOAD_ALL_ARTIFACTS", "true")
+    _seed_remote_run(storage, status="FAILED")
+    fake_kaggle.files = {
+        "result_manifest.json": json.dumps(_reconcile_manifest()).encode("utf-8"),
+        "splat.ply": b"ply-bytes",
+        "renders/frame.png": b"png",
+    }
+
+    response = client.post("/api/v1/runs/run-1/reconcile")
+
+    assert response.status_code == 200
+    # The full pattern still excludes renders/frame.png; the PLY is imported.
+    assert response.json()["artifacts_imported"] == 1
+    assert fake_kaggle.calls[0]["file_pattern"] == KERNEL_OUTPUT_PATTERN
+    assert _rows()[1] == ["splat.ply"]
 
 
 def test_reconcile_falls_back_to_summary_json(client, storage, fake_kaggle, kaggle_env):

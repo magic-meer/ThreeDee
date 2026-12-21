@@ -28,7 +28,12 @@ DEFAULT_KERNEL_SLUG_PREFIX = "threedee-remote"
 DATASET_METADATA_FILE = "dataset-metadata.json"
 KERNEL_METADATA_FILE = "kernel-metadata.json"
 # Only these kernel output files matter; the rest is the kernel's working dir.
+# Metadata is small and needed to import the run, so it is downloaded with the
+# kernel result; heavy artifacts (the Gaussian PLY) stay remote until fetched.
+KERNEL_OUTPUT_METADATA_PATTERN = r"(summary\.json|result_manifest\.json|eval_metrics\.json|.*\.log)$"
+# On-demand fetches may also pull the heavy artifacts.
 KERNEL_OUTPUT_PATTERN = r"(summary\.json|result_manifest\.json|eval_metrics\.json|.*\.ply|.*\.log)$"
+KAGGLE_DOWNLOAD_ALL_ARTIFACTS_ENV = "KAGGLE_DOWNLOAD_ALL_ARTIFACTS"
 # The Kaggle SDK's requests calls have no timeout; these bound them.
 KAGGLE_API_TIMEOUT_ENV = "KAGGLE_API_TIMEOUT_SECONDS"
 KAGGLE_TRANSFER_TIMEOUT_ENV = "KAGGLE_TRANSFER_TIMEOUT_SECONDS"
@@ -81,6 +86,16 @@ def kaggle_kernel_slug_prefix() -> str:
 def kaggle_execution_enabled() -> bool:
     """Opt-in flag; anything that is not a known truthy value stays disabled."""
     return _env(KAGGLE_EXECUTION_ENABLED_ENV).lower() in _TRUTHY
+
+
+def kaggle_download_all_artifacts() -> bool:
+    """Opt-in flag restoring the old behavior: download heavy artifacts too."""
+    return _env(KAGGLE_DOWNLOAD_ALL_ARTIFACTS_ENV).lower() in _TRUTHY
+
+
+def kernel_output_pattern() -> str:
+    """Filter for an automatic kernel output download: metadata, or everything."""
+    return KERNEL_OUTPUT_PATTERN if kaggle_download_all_artifacts() else KERNEL_OUTPUT_METADATA_PATTERN
 
 
 def _positive_seconds_env(name: str, default: float) -> float:

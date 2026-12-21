@@ -25,6 +25,7 @@ KAGGLE_ENV = (
     "KAGGLE_KERNEL_SLUG_PREFIX",
     "KAGGLE_API_TIMEOUT_SECONDS",
     "KAGGLE_TRANSFER_TIMEOUT_SECONDS",
+    "KAGGLE_DOWNLOAD_ALL_ARTIFACTS",
 )
 
 
@@ -156,6 +157,35 @@ def test_execution_flag_and_prefix_from_env(monkeypatch):
     monkeypatch.setenv("KAGGLE_KERNEL_SLUG_PREFIX", "custom-prefix")
     assert kaggle.kaggle_execution_enabled() is True
     assert kaggle.kaggle_kernel_slug_prefix() == "custom-prefix"
+
+
+def test_metadata_pattern_matches_small_files_but_not_the_ply():
+    import re
+
+    metadata = re.compile(kaggle.KERNEL_OUTPUT_METADATA_PATTERN)
+    full = re.compile(kaggle.KERNEL_OUTPUT_PATTERN)
+
+    for name in (
+        "result_manifest.json",
+        "summary.json",
+        "eval_metrics.json",
+        "logs/train.log",
+        "threedee-remote-run.log",
+    ):
+        assert metadata.search(name)
+    assert metadata.search("splat.ply") is None
+    assert full.search("splat.ply")
+
+
+def test_kernel_output_pattern_is_metadata_by_default():
+    assert kaggle.kaggle_download_all_artifacts() is False
+    assert kaggle.kernel_output_pattern() == kaggle.KERNEL_OUTPUT_METADATA_PATTERN
+
+
+def test_kernel_output_pattern_env_restores_full_download(monkeypatch):
+    monkeypatch.setenv("KAGGLE_DOWNLOAD_ALL_ARTIFACTS", "true")
+    assert kaggle.kaggle_download_all_artifacts() is True
+    assert kaggle.kernel_output_pattern() == kaggle.KERNEL_OUTPUT_PATTERN
 
 
 def test_verify_credentials_ok():
