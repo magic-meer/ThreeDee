@@ -102,11 +102,19 @@ def _manifest_path(run: Run) -> Path | None:
 
 
 def _kernel_ref(run: Run) -> str | None:
-    """The Kaggle kernel this run executed on, as the worker reported it."""
+    """The Kaggle kernel this run executed on, as the worker reported it.
+
+    A failed run's progress can be overwritten without the kernel field, but
+    the error details keep it, so check both.
+    """
     progress = _json_column(run.progress_json, {})
-    if not isinstance(progress, dict):
-        return None
-    kernel = progress.get("kernel")
+    if isinstance(progress, dict):
+        kernel = progress.get("kernel")
+        if isinstance(kernel, str) and kernel.strip():
+            return kernel.strip()
+    error = _json_column(run.error_json, {})
+    details = error.get("details") if isinstance(error, dict) else None
+    kernel = details.get("kernel") if isinstance(details, dict) else None
     return kernel.strip() if isinstance(kernel, str) and kernel.strip() else None
 
 

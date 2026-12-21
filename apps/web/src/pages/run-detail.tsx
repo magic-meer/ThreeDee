@@ -390,10 +390,14 @@ export default function RunDetail() {
   const timerAnchor = run?.started_at ?? run?.created_at ?? null;
   const timerFrozenAt = run?.finished_at ?? null;
   const rawProgress = run?.progress ?? {};
+  // A failed run's progress may lose the kernel field; the error details keep it.
+  const errorDetails =
+    run?.error && typeof run.error === "object"
+      ? (run.error as { details?: Record<string, unknown> }).details
+      : undefined;
   const kernelRef =
-    typeof rawProgress.kernel === "string" && rawProgress.kernel.trim()
-      ? rawProgress.kernel
-      : null;
+    (typeof rawProgress.kernel === "string" && rawProgress.kernel.trim() ? rawProgress.kernel : null) ??
+    (errorDetails && typeof errorDetails.kernel === "string" ? errorDetails.kernel : null);
 
   const load = useCallback(async (): Promise<Run | null> => {
     if (!runId) return null;
